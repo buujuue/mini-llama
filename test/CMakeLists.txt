@@ -37,6 +37,9 @@ target_link_libraries(tensor_tests PRIVATE mini_llama GTest::gtest_main)
 add_executable(ops_tests test_ops.cpp)
 target_link_libraries(ops_tests PRIVATE mini_llama GTest::gtest_main)
 
+add_executable(backend_tests test_backend.cpp)
+target_link_libraries(backend_tests PRIVATE mini_llama GTest::gtest_main)
+
 add_executable(sampler_tests test_sampler.cpp)
 target_link_libraries(sampler_tests PRIVATE mini_llama GTest::gtest_main)
 
@@ -98,6 +101,7 @@ target_link_libraries(forward_tests PRIVATE mini_llama GTest::gtest_main)
 include(GoogleTest)
 gtest_discover_tests(tensor_tests PROPERTIES TIMEOUT 10)
 gtest_discover_tests(ops_tests PROPERTIES TIMEOUT 10 LABELS ops)
+gtest_discover_tests(backend_tests PROPERTIES TIMEOUT 10 LABELS backend)
 gtest_discover_tests(sampler_tests PROPERTIES TIMEOUT 10 LABELS sampler)
 gtest_discover_tests(chat_tests PROPERTIES TIMEOUT 10 LABELS chat)
 gtest_discover_tests(prompt_builder_tests PROPERTIES TIMEOUT 10 LABELS prompt_builder)

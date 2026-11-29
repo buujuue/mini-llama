@@ -7,7 +7,3 @@ enum class RopeType {
     NeoX,
 };
 
-enum class BackendKind {
-    Cpu,
-    Cuda,
-};

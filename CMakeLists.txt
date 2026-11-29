@@ -9,6 +9,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 add_library(mini_llama STATIC
     src/tensor.cpp
+    src/backend.cpp
     src/ops.cpp
     src/forward.cpp
     src/sampler.cpp

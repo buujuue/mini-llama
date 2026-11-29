@@ -4,7 +4,7 @@
 #include <vector>
 #include "model.h"
 #include "kv_cache.h"
-#include "tool.h"
+#include "backend.h"
 
 struct Context{
     explicit Context(const Model& model, BackendKind backend_kind = BackendKind::Cpu)

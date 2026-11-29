@@ -21,7 +21,8 @@ mini_llama/
 │           └── agents/openai.yaml  # 禁止自动调用的策略
 ├── include/                       # 自己实现的头文件
 │   ├── tensor.h                    # Tensor：构造、元信息/数据查询、AssertShape/Reshape、通用/1D–4D 访问和行指针
-│   ├── tool.h                      # 公共类型与编译期常量，当前定义 RopeType
+│   ├── tool.h                      # 公共类型与编译期常量，当前定义 RopeType 与 BackendKind
+│   ├── backend.h                   # BackendConfig、后端名称解析/校验与执行说明；CUDA 接口仅保留签名
 │   ├── ops.h                       # 六个 F32 基础算子的接口、RoPE 辅助函数与形状约定
 │   ├── model.h                     # ModelConfig、LayerWeights 与 Model 的 F32 权重结构
 │   ├── loader.h                    # ModelDescriptor、枚举元信息、ParseDescriptor 与 LoadModel 接口
@@ -41,6 +42,7 @@ mini_llama/
 │   └── gguf_tokenizer.h            # 从 GGUF 元数据直接加载字节级 BPE 的 GgufTokenizer 与工厂
 ├── src/                           # 自己实现的源文件
 │   ├── tensor.cpp                  # Tensor 实现与形状、索引检查
+│   ├── backend.cpp                 # CPU 后端解析/校验与执行说明；CUDA 查询接口抛出未实现异常
 │   ├── ops.cpp                     # Matmul/Linear Naive 实现，以及 RmsNorm、Softmax、SwiGlu、Rope
 │   ├── forward.cpp                 # 批次输入检查、CPU 注意力与 SwiGlu/FFN 前向；ForwardToken 为内部函数
 │   ├── sampler.cpp                 # 已接入静态库的贪心、温度与 Top-k 采样；Sample 按参数分派并校验输入
@@ -68,9 +70,10 @@ mini_llama/
 │       ├── special_tokens.json     # BOS/EOS/UNK/PAD ID，缺省为 -1
 │       └── chat_template.txt      # GGUF 中存在时导出的原始模板
 ├── test/                          # GoogleTest 单元测试与 Python 脚本测试
-│   ├── CMakeLists.txt              # 下载 GoogleTest、构建十八个测试程序、注册 CTest 并部署 MinGW 运行库
+│   ├── CMakeLists.txt              # 下载 GoogleTest、构建十九个测试程序、注册 CTest 并部署 MinGW 运行库
 │   ├── test_tensor.cpp             # Tensor 访问、AssertShape、Reshape 移植与边界测试
 │   ├── test_ops.cpp                # 六个已实现基础算子的数值、形状与边界验收，CTest 标签 ops
+│   ├── test_backend.cpp            # 后端名称解析、CPU 校验、执行说明及 CUDA 接口抛错测试，CTest 标签 backend
 │   ├── test_sampler.cpp            # Sample 分派、Top-k 范围、并列、种子、温度权重与输入边界的 21 项测试，CTest 标签 sampler
 │   ├── test_chat.cpp               # ChatMessage/ChatSession 的 7 项移植测试及 5 项补充测试，CTest 标签 chat
 │   ├── test_prompt_builder.cpp     # 纯文本/Qwen2、Jinja 渲染及边界、GGUF v2/v3 模板加载/架构回退、会话与分词器衔接测试，CTest 标签 prompt_builder
@@ -106,6 +109,7 @@ mini_llama/
 │   │   ├── _deps/                  # CMake 下载的 GoogleTest 源码和构建产物
 │   │   ├── test/tensor_tests.exe   # Tensor 测试程序
 │   │   ├── test/ops_tests.exe      # 基础算子测试程序
+│   │   ├── test/backend_tests.exe  # 后端配置与 CUDA 接口抛错测试程序
 │   │   ├── test/tokenizer_tests.exe # tokenizer 测试程序
 │   │   ├── test/gguf_tokenizer_tests.exe # GGUF tokenizer 测试程序
 │   │   ├── test/gguf_loader_tests.exe # GGUF 加载与前向衔接测试程序

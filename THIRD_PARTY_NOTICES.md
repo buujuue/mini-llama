@@ -1,10 +1,13 @@
 # 第三方许可
 
 本项目从 `mini-llama-cpp` 移植的 tokenizer、RadixTree、RequestContext、
-前向输入检查、采样器、会话、PromptBuilder、Terminal、模型描述解析器、加载失败处理、GGUF 值读取、GGUF 张量名称映射、GGUF 配置构建、GGUF 模型加载及相关测试
+前向输入检查、采样器、会话、PromptBuilder、Terminal、后端配置、模型描述解析器、加载失败处理、GGUF 值读取、GGUF 张量名称映射、GGUF 配置构建、GGUF 模型加载及相关测试
 遵循以下 MIT 许可。模型描述解析与加载失败处理涉及 `include/loader.h`、`src/loader.cpp` 和
 `test/test_loader.cpp`，原始实现位于课程参考源码的 `include/mini_llama/loader.h`、
 `src/loader.cc` 和 `tests/gtest/test_loader.cc`。
+`include/backend.h` 和 `src/backend.cpp` 的后端名称解析、配置校验与执行说明适配自
+课程参考源码的 `include/mini_llama/backend.h` 和 `src/backend.cc`；CUDA 查询接口保留签名，
+但在仅实现 CPU 的当前构建中抛出异常，`test/test_backend.cpp` 为对应适配测试。
 `src/gguf.cpp` 中的值读取、类型名、类型化元数据读取辅助函数及 `ReadGgufTensorRaw` 适配自课程参考源码的 `src/gguf.cc`。
 `src/gguf_loader.cpp` 中的名称映射、形状映射、配置构建、模型加载及权重形状校验适配自课程参考源码的 `src/gguf_loader.cc`。
 F16 转换与 Q8_0/Q4_0/Q4_1 解码公式适配自 `src/quant.cc`，加载后使用本项目的 F32 `Tensor`。

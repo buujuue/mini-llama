@@ -16,10 +16,11 @@ mini_llama 是一个面向 Llama 大语言模型推理的 C++17 学习与实践�
 - **会话状态**：`ChatSession` 管理消息、token 历史、前缀缓存和累计统计；`ChatMessage` 使用 `ChatRole` 枚举保存角色。
 - **提示词构建**：`PromptBuilder` 将消息历史构造成纯文本、内置 Qwen2 或课程简化 Jinja 模板文本，角色名适配 `ChatRole`；`LoadChatTemplateFromGguf` 读取 GGUF 模板并提供 Qwen2 架构回退。
 - **终端交互**：`Terminal` 提供提示符、逐行输入、流式 token 输出，以及帮助、会话统计和采样参数展示。
+- **后端配置**：`BackendConfig`、`ParseBackendKind`、`ValidateBackend` 与 `BackendExecutionNote` 提供 CPU/CUDA 名称解析和配置校验；当前仅实现 CPU，CUDA 查询与执行说明抛出异常。
 - **GGUF 模型加载**使用 `LoadGgufModel` 读取 GGUF v3 的 F32、F16、Q8_0、Q4_0、Q4_1 权重，统一转换为 F32 `Tensor`，支持 GQA、可选注意力偏置及输出权重回退。
 - **单元测试**：使用 GoogleTest 和 CTest 验证张量访问、算子数值结果、形状约束、分词器、KV cache、前缀树、批次构造、上下文初始化与请求跟踪；分词器测试自行生成小词表，无需下载模型。
 
-张量、基础算子、分词器、前缀树、采样器、会话状态、提示词构建、终端输入输出与 GGUF 模型加载已接入静态库。KV cache、batch、Context 与 RequestContext 当前通过独立测试目标编译验证，GGUF 加载测试覆盖加载后的批次前向调用。项目目录与重要文件见 [GUIDE.md](GUIDE.md)。学习文档和上游参考源码保存在本地，不提交到 Git。移植代码的许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+张量、基础算子、后端配置、分词器、前缀树、采样器、会话状态、提示词构建、终端输入输出与 GGUF 模型加载已接入静态库。KV cache、batch、Context 与 RequestContext 当前通过独立测试目标编译验证，GGUF 加载测试覆盖加载后的批次前向调用。项目目录与重要文件见 [GUIDE.md](GUIDE.md)。学习文档和上游参考源码保存在本地，不提交到 Git。移植代码的许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 提交代码请遵循 [项目提交规范](CONTRIBUTING.md)。
 
