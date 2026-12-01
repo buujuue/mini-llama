@@ -53,9 +53,9 @@ public:
     }
 };
 
-class JsonVocabTokenizor : public ITokenizer{
+class JsonVocabTokenizer : public ITokenizer{
 public:
-    explicit JsonVocabTokenizor(const std::string& vocab_path);
+    explicit JsonVocabTokenizer(const std::string& vocab_path);
 
     std::vector<int> Encode(const std::string& text) const override;
     std::string DecodeToken(int token) const override;
@@ -95,8 +95,6 @@ private:
     int unk_id_ = 0;
 };
 
-// 保留现有 Tokenizor 拼写，同时兼容课程实例中的 Tokenizer 名称。
-using JsonVocabTokenizer = JsonVocabTokenizor;
 
 // 字节级 BPE 不自动添加 BOS/EOS；DecodeToken 返回词表中的映射符号，
 // Decode 才将整段映射符号还原为原始字节（包括 UTF-8 文本）。

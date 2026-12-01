@@ -98,6 +98,13 @@ add_executable(forward_tests test_forward.cpp "${PROJECT_SOURCE_DIR}/src/kv_cach
                "${PROJECT_SOURCE_DIR}/src/batch.cpp")
 target_link_libraries(forward_tests PRIVATE mini_llama GTest::gtest_main)
 
+# RunGenerate 目前是 main.cpp 中的内部入口，由测试直接调用。
+add_executable(generate_tests test_generate.cpp
+               "${PROJECT_SOURCE_DIR}/src/batch.cpp"
+               "${PROJECT_SOURCE_DIR}/src/kv_cache.cpp"
+               "${PROJECT_SOURCE_DIR}/src/request_context.cpp")
+target_link_libraries(generate_tests PRIVATE mini_llama GTest::gtest_main)
+
 include(GoogleTest)
 gtest_discover_tests(tensor_tests PROPERTIES TIMEOUT 10)
 gtest_discover_tests(ops_tests PROPERTIES TIMEOUT 10 LABELS ops)
@@ -119,3 +126,4 @@ gtest_discover_tests(batch_tests PROPERTIES TIMEOUT 10 LABELS batch)
 gtest_discover_tests(request_context_tests PROPERTIES TIMEOUT 10 LABELS request_context)
 gtest_discover_tests(context_tests PROPERTIES TIMEOUT 10 LABELS context)
 gtest_discover_tests(forward_tests PROPERTIES TIMEOUT 10 LABELS forward)
+gtest_discover_tests(generate_tests PROPERTIES TIMEOUT 10 LABELS generate)

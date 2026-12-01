@@ -64,7 +64,6 @@ TEST(RequestContextTest, TraceFormattingIncludesStableFields) {
     const std::string summary = request.FormatRequestTraceSummary();
     const std::string trace_id = SummaryValue(summary, "trace_id");
 
-    // 统计字段尚无公开写入接口，只验收当前已实现的初始值与事件输出。
     EXPECT_EQ(summary, "trace summary: trace_id=" + trace_id
                        + "\nmode=generate\nstatus=ok\nbackend=cpu\nmodel=models/tiny"
                          "\nprompt_tokens=0\nprefill_tokens=0\ndecode_tokens=0\ngenerated_tokens=0"
@@ -74,6 +73,65 @@ TEST(RequestContextTest, TraceFormattingIncludesStableFields) {
     ASSERT_EQ(events.size(), 1u);
     EXPECT_EQ(events[0], "trace event: trace_id=" + trace_id
                         + "\nstage=prefill\ntokens=3\nelapsed_ms=3.000\ndetail=\"batch\"");
+}
+
+TEST(RequestContextTest, PrefillRecordsTimingAndTokenCount) {
+    for (const char* detail : {"batch", "step_dump"}) {
+        SCOPED_TRACE(detail);
+        RequestContext request(RequestMode::Generate, BackendKind::Cpu, "model");
+        const auto begin = RequestClock::now() - std::chrono::milliseconds(2);
+        request.Prefill(begin, 3, detail);
+
+        const auto summary = request.FormatRequestTraceSummary();
+        EXPECT_EQ(SummaryValue(summary, "prefill_tokens"), "3");
+        const auto elapsed_ms = SummaryValue(summary, "prefill_ms");
+        ASSERT_FALSE(elapsed_ms.empty());
+        EXPECT_GE(std::stod(elapsed_ms), 2.0);
+
+        const auto events = request.FormatRequestTraceEvents();
+        ASSERT_EQ(events.size(), 1u);
+        EXPECT_EQ(events[0], "trace event: trace_id=" + SummaryValue(summary, "trace_id")
+                            + "\nstage=prefill\ntokens=3\nelapsed_ms=" + elapsed_ms
+                            + "\ndetail=\"" + detail + "\"");
+    }
+}
+
+TEST(RequestContextTest, DecodeAccumulatesTimeAndRecordsPositions) {
+    RequestContext request(RequestMode::Generate, BackendKind::Cpu, "model");
+    request.Decode(RequestClock::now() - std::chrono::milliseconds(2), 5);
+    request.Decode(RequestClock::now() - std::chrono::milliseconds(2), 6);
+
+    const auto summary = request.FormatRequestTraceSummary();
+    const auto events = request.FormatRequestTraceEvents();
+    ASSERT_EQ(events.size(), 2u);
+    const auto trace_id = SummaryValue(summary, "trace_id");
+    double event_total_ms = 0.0;
+    for (size_t i = 0; i < events.size(); ++i) {
+        const auto elapsed = SummaryValue(events[i], "elapsed_ms");
+        ASSERT_FALSE(elapsed.empty());
+        const double elapsed_ms = std::stod(elapsed);
+        EXPECT_GE(elapsed_ms, 2.0);
+        event_total_ms += elapsed_ms;
+        EXPECT_EQ(events[i], "trace event: trace_id=" + trace_id
+                            + "\nstage=decode\ntokens=1\nelapsed_ms=" + elapsed
+                            + "\ndetail=\"pos=" + std::to_string(5 + i) + "\"");
+    }
+    // 事件和摘要各自保留三位小数。
+    EXPECT_NEAR(std::stod(SummaryValue(summary, "decode_ms")), event_total_ms, 0.002);
+}
+
+TEST(RequestContextTest, SampleAccumulatesElapsedTime) {
+    RequestContext request(RequestMode::Generate, BackendKind::Cpu, "model");
+    request.Sample(RequestClock::now() - std::chrono::milliseconds(3));
+    const double first_ms =
+        std::stod(SummaryValue(request.FormatRequestTraceSummary(), "sample_ms"));
+    EXPECT_GE(first_ms, 3.0);
+
+    request.Sample(RequestClock::now() - std::chrono::milliseconds(2));
+    const double total_ms =
+        std::stod(SummaryValue(request.FormatRequestTraceSummary(), "sample_ms"));
+    // 摘要保留三位小数。
+    EXPECT_GE(total_ms - first_ms, 1.999);
 }
 
 TEST(RequestContextTest, SequentialRequestsHaveDistinctTraceIds) {

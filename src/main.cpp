@@ -1,4 +1,425 @@
+#include <algorithm>
+#include <chrono>
+#include <cerrno>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <limits>
+#include <memory>
+#include <stdexcept>
 #include <string>
+#include <thread>
+#include <vector>
+#include "backend.h"
+#include "batch.h"
+#include "context.h"
+#include "forward.h"
+#include "gguf_loader.h"
+#include "gguf_tokenizer.h"
+#include "loader.h"
+#include "model.h"
+#include "prompt_builder.h"
+#include "request_context.h"
+#include "sampler.h"
+#include "tensor.h"
+#include "tokenizer.h"
+
+static void DumpLogits(const Tensor& logits, const std::string& dump_path, int step) {
+    const std::string path = (std::filesystem::path(dump_path) /
+                              ("logits_step" + std::to_string(step) + ".bin")).string();
+    std::ofstream out(path, std::ios::binary);
+    if (!out.is_open()) {
+        throw std::runtime_error("failed to open logits dump file: " + path);
+    }
+    out.write(reinterpret_cast<const char*>(logits.data.data()),
+              static_cast<std::streamsize>(logits.data.size() * sizeof(float)));
+    if (!out.good()) {
+        throw std::runtime_error("failed to write logits to: " + path);
+    }
+}
+
+static bool ParseIntArg(const char* text, int& value) {
+    char* end = nullptr;
+    int64_t parsed = std::strtoll(text, &end, 10);
+    if (end == text || *end != '\0') {
+        return false;
+    }
+    if (parsed < 0 || parsed > 1000000) {
+        return false;
+    }
+    value = static_cast<int>(parsed);
+    return true;
+}
+// 创造dump目录
+static void EnsureDumpDirectory(const std::string& path) {
+    std::error_code error;
+    std::filesystem::create_directories(path, error);
+    if (error) {
+        throw std::runtime_error("failed to create logits dump directory: " + path + ": " + error.message());
+    }
+    if (!std::filesystem::is_directory(path)) {
+        throw std::runtime_error("logits dump path is not a directory: " + path);
+    }
+}
+
+static bool IsGgufFile(const std::string& path) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f.is_open()) {
+        return false;
+    }
+    char magic[4];
+    return f.read(magic, 4) && std::memcmp(magic, "GGUF", 4) == 0;
+}
+
+static std::vector<std::filesystem::path> FindGgufInDirectory(const std::string& path) {
+    std::vector<std::filesystem::path> candidates;
+    std::error_code ec;
+    for (const auto& entry : std::filesystem::directory_iterator(path, ec)) {
+        if (entry.is_regular_file() && entry.path().extension() == ".gguf" && IsGgufFile(entry.path().string())) {
+            candidates.push_back(entry.path());
+        }
+    }
+
+    std::sort(candidates.begin(), candidates.end());
+    return candidates;
+}
+
+static bool ParseFloatArg(const char* text, float& value) {
+    char* end = nullptr;
+    errno = 0;
+    double parsed = std::strtod(text, &end);
+    if (end == text || *end != '\0') {
+        return false;
+    }
+    if (errno == ERANGE || !std::isfinite(parsed) || parsed < 0.0 ||
+        parsed > 10000.0) {
+        return false;
+    }
+    value = static_cast<float>(parsed);
+    return true;
+}
+
+static bool ParseUintArg(const char* text, unsigned int& value) {
+    if (text[0] == '-' || text[0] == '\0') {
+        return false;
+    }
+    char* end = nullptr;
+    errno = 0;
+    uint64_t parsed = std::strtoull(text, &end, 10);
+    if (end == text || *end != '\0') {
+        return false;
+    }
+    if (errno == ERANGE || parsed > std::numeric_limits<unsigned int>::max()) {
+        return false;
+    }
+    value = static_cast<unsigned int>(parsed);
+    return true;
+}
+
+static bool ParseBackendArg(const char* text, BackendConfig& config) {
+    BackendKind kind;
+    if (!ParseBackendKind(text, kind)) {
+        return false;
+    }
+    config.kind = kind;
+    return true;
+}
+
+static bool ParseDeviceArg(const char* text, BackendConfig& config) {
+    int device_id = 0;
+    if (!ParseIntArg(text, device_id) || device_id < 0) {
+        return false;
+    }
+    config.device_id = device_id;
+    config.device_id_set = true;
+    return true;
+}
+
+static std::string ResolvModelDescriptorTokenizerPath(const std::string& config_path) {
+    try {
+        ModelDescriptor model_descriptor = ParseDescriptor(config_path);
+        if (model_descriptor.tokenizer.type != TokenizerType::JsonVocab  || model_descriptor.tokenizer.path.empty()) {
+            return "";
+        }
+        std::filesystem::path tokenizer_path(model_descriptor.tokenizer.path);
+        if (tokenizer_path.is_relative()) {
+            std::filesystem::path config_file(config_path);
+            tokenizer_path = config_file.parent_path() / tokenizer_path;
+        }
+        return tokenizer_path.string();
+    } catch (const std::exception&) {
+        return "";
+    }
+}
+
+static std::unique_ptr<ITokenizer> CreateTokenizerFromVocabHint(const std::string& vocab_path) {
+    std::filesystem::path vocab(vocab_path);
+    std::filesystem::path dir = vocab.parent_path();
+    std::filesystem::path merges = dir / "merges.txt";
+    std::filesystem::path special = dir / "special_tokens.json";
+    if (std::filesystem::exists(merges)) {
+        return CreateBpeTokenizer(vocab.string(), merges.string(), special.string());
+    }
+    return CreateTokenizer(vocab.string());
+}
+
+// --quant 的运行时权重量化模式；Native 表示沿用模型文件自带精度。
+enum class QuantMode {
+    Native,
+    Q8_0,
+    Q4_0,
+};
+
+static const char* QuantModeToString(QuantMode mode) {
+    switch (mode) {
+        case QuantMode::Native: return "model-native";
+        case QuantMode::Q8_0: return "q8_0";
+        case QuantMode::Q4_0: return "q4_0";
+    }
+    return "unknown";
+}
+
+// 量化尚未接入静态库，先保留接口：真正调用时明确报未完成。
+static void QuantizeModelToQ80(Model& model) {
+    (void)model;
+    throw std::runtime_error("QuantizeModelToQ80 尚未实现");
+}
+
+static void QuantizeModelToQ40(Model& model) {
+    (void)model;
+    throw std::runtime_error("QuantizeModelToQ40 尚未实现");
+}
+
+static void ApplyQuantOverride(Model& model, QuantMode quant_type) {
+    switch (quant_type) {
+        case QuantMode::Native:
+            return;
+        case QuantMode::Q8_0:
+            QuantizeModelToQ80(model);
+            return;
+        case QuantMode::Q4_0:
+            QuantizeModelToQ40(model);
+            return;
+        default:
+            throw std::runtime_error(std::string("unsupported quant type: ")
+                                     + QuantModeToString(quant_type));
+    }
+}
+
+struct LoadedModel {
+    Model model;
+    std::unique_ptr<ITokenizer> tokenizer;
+    std::string chat_template;
+};
+static LoadedModel LoadModelAndTokenizer(
+    const std::string& path,
+    const std::string& explicit_config_path = "",
+    const std::string& explicit_tokenizer_path = "") {
+    LoadedModel result;
+
+    std::string model_path = path;
+    std::string config_path;
+    std::string tokenizer_path;
+    bool is_gguf = false;
+    if (std::filesystem::is_directory(path)) {
+        std::filesystem::path bin_path = std::filesystem::path(path) / "model.bin";
+        std::filesystem::path json_path = std::filesystem::path(path) / "model.json";
+        auto candidates = FindGgufInDirectory(path);
+        std::string gguf_path = candidates.empty() ? "" : candidates.front().string();
+        // 是否是gguf格式
+        if ((!std::filesystem::exists(bin_path) || !std::filesystem::exists(json_path)) && !gguf_path.empty()) {
+            model_path = gguf_path;
+            is_gguf = true;
+        }
+    }
+    
+    if (is_gguf){
+        result.model = LoadGgufModel(model_path);
+        if (!result.model.loaded) {
+            return result;
+        }
+        // 加载分词器
+        if (!explicit_tokenizer_path.empty()) {
+            result.tokenizer = CreateTokenizerFromVocabHint(explicit_tokenizer_path);
+        } else {
+            result.tokenizer = CreateGgufTokenizer(model_path);
+        }
+
+        // gguf分词器失效, 回退
+        if (!result.tokenizer) {
+            std::filesystem::path gguf_dir = std::filesystem::path(model_path).parent_path();
+            std::string vocab_path = (gguf_dir / "vocab.json").string();
+            std::string merges_path = (gguf_dir / "merges.txt").string();
+            std::string special_path = (gguf_dir / "special_tokens.json").string();
+            if (std::filesystem::exists(vocab_path) && std::filesystem::exists(merges_path)) {
+                result.tokenizer = CreateBpeTokenizer(vocab_path, merges_path, special_path);
+            }
+        }
+        // 加载模板
+        result.chat_template = LoadChatTemplateFromGguf(model_path);
+    } else {
+        if (std::filesystem::is_directory(path)) {
+            model_path = path + "/model.bin";
+            config_path = path + "/model.json";
+        } else {
+            model_path = path;
+            if (!explicit_config_path.empty()) {
+                config_path = explicit_config_path;
+            } else {
+                config_path = std::filesystem::path(path).parent_path().string() + "/model.json";
+            }
+        }
+        result.model = LoadModel(config_path, model_path);
+        if (!result.model.loaded) {
+            return result;
+        }
+        if (!explicit_tokenizer_path.empty()) {
+            tokenizer_path = explicit_tokenizer_path;
+        }
+        if (tokenizer_path.empty()) {
+            std::filesystem::path dir = std::filesystem::is_directory(path) ? std::filesystem::path(path)
+                                                                            : std::filesystem::path(path).parent_path();
+            std::filesystem::path auto_vocab = dir / "vocab.json";
+            if (std::filesystem::exists(auto_vocab)) {
+                tokenizer_path = auto_vocab.string();
+            }
+        }
+        if (tokenizer_path.empty()) {
+            tokenizer_path = ResolvModelDescriptorTokenizerPath(config_path);
+        }
+        result.tokenizer = CreateTokenizer(tokenizer_path);
+    }
+
+    if (!result.tokenizer) {
+        result.model.load_error = "加载分词器失败";
+        result.model.loaded = false;
+    }
+    return result;
+    
+}
+static bool ParseQuantArg(const char* text, QuantMode& mode) {
+    if (std::strcmp(text, "q8_0") == 0) {
+        mode = QuantMode::Q8_0;
+        return true;
+    }
+    if (std::strcmp(text, "q4_0") == 0) {
+        mode = QuantMode::Q4_0;
+        return true;
+    }
+    return false;
+}
+
+static void PrintGenerateUsage(const char* prog) {
+    std::cout
+        << "Usage: " << prog << " generate [options]\n"
+        << "Options:\n"
+        << "  --model <path|dir>   Path to model weights binary or model "
+           "directory (default: models/tiny/model.bin)\n"
+        << "  --config <path>      Path to model config JSON (default: "
+           "models/tiny/model.json)\n"
+        << "  -p, --prompt <str>   Input prompt text (default: \"hello\")\n"
+        << "  -n, --n-predict <n>  Number of tokens to generate (default: "
+           "16)\n"
+        << "  --temperature <T>    Sampling temperature (default: 0.0 = "
+           "greedy)\n"
+        << "  --top-k <k>          Top-k sampling (default: 0 = disabled)\n"
+        << "  --seed <S>           Random seed for reproducible sampling "
+           "(default: 0 = random)\n"
+        << "  --tokenizer <path>   Path to vocab.json tokenizer file\n"
+        << "  --backend cpu        Execution backend (default: cpu; cuda is "
+           "not implemented)\n"
+        << "  -h, --help           Show this help\n";
+}
+
+static bool CheckBackendOrPrint(const BackendConfig& config) {
+    try {
+        CheckBackend(config);
+        return true;
+    } catch (const std::exception& e) {
+        std::cerr << "Backend setup failed: " << e.what() << "\n";
+        return false;
+    }
+}
+
+static void PrintBackendInfo(const BackendConfig& config) {
+    // 期望后端
+    std::cout << "backend: " << BackendKindName(config.kind) << "\n";
+    if (config.kind == BackendKind::Cuda) {
+        std::cout << "cuda: " << CudaDeviceSummary(config.device_id) << "\n";
+    }
+    // 执行后端
+    std::cout << BackendExecutionNote(config) << "\n";
+}
+
+// 线程数只做配置保存；并行执行尚未接入，算子仍按单线程 CPU 路径运行。
+static int g_thread_count = 0;
+
+static void SetThreadCount(int n) {
+    g_thread_count = n > 0 ? n : 0;
+}
+
+static int GetThreadCount() {
+    if (g_thread_count > 0) {
+        return g_thread_count;
+    }
+    const unsigned int hardware = std::thread::hardware_concurrency();
+    return hardware > 0 ? static_cast<int>(hardware) : 4;
+}
+
+// CUDA 权重上传尚未接入：CPU 路径直接通过，CUDA 路径抛未实现异常。
+static bool PrepareCudaWeightsOrPrint(Model& model, const BackendConfig& config) {
+    (void)model;
+    if (config.kind != BackendKind::Cuda) {
+        return true;
+    }
+    throw std::logic_error(
+        "UploadModelWeightsToCuda：CUDA 后端尚未实现，当前构建仅支持 CPU。");
+}
+
+// CUDA 执行摘要同样未接入，保留接口：调用即抛未实现异常。
+static void PrintCudaExecutionSummary(const Model& model) {
+    (void)model;
+    throw std::logic_error(
+        "PrintCudaExecutionSummary：CUDA 后端尚未实现，当前构建仅支持 CPU。");
+}
+
+static void PrintCudaRuntimeSummary(const Model& model) {
+    (void)model;
+    throw std::logic_error(
+        "PrintCudaRuntimeSummary：CUDA 后端尚未实现，当前构建仅支持 CPU。");
+}
+
+// 先按发生顺序输出各阶段事件，再输出本次请求的汇总；两者共用同一个 trace_id。
+static void PrintRequestTrace(const RequestContext& request, std::ostream& out = std::cout) {
+    for (const std::string& line : request.FormatRequestTraceEvents()) {
+        out << line << "\n";
+    }
+    out << request.FormatRequestTraceSummary() << "\n";
+}
+
+static void DumpGeneratedTokens(const std::vector<int>& generated, const std::string& dump_logits_dir) {
+    const std::string path =
+        (std::filesystem::path(dump_logits_dir) / "generation_tokens.txt").string();
+    std::ofstream out(path);
+    if (!out.is_open()) {
+        throw std::runtime_error("failed to open generation token dump file: " + path);
+    }
+    for (size_t i = 0; i < generated.size(); ++i) {
+        if (i > 0) {
+            out << " ";
+        }
+        out << generated[i];
+    }
+    out << "\n";
+    if (!out.good()) {
+        throw std::runtime_error("failed to write generation tokens to: " + path);
+    }
+}
 
 static int RunGenerate(int argc, char** argv) {
     std::string model_path = "models/tiny/model.bin";
@@ -11,7 +432,308 @@ static int RunGenerate(int argc, char** argv) {
     unsigned int seed = 0;
     std::string dump_logits_dir;
     std::string tokenizer_path;
-    std::string quant_type;
+    QuantMode quant_mode = QuantMode::Native;
     int n_threads = 0;
     BackendConfig backend_config;
+
+    // 解析参数
+    for (int i = 2; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--model") == 0 && i + 1 < argc) {
+            model_path = argv[++i];
+        } else if (std::strcmp(argv[i], "--config") == 0 && i + 1 < argc) {
+            config_path = argv[++i];
+            config_path_set = true;
+        } else if ((std::strcmp(argv[i], "-p") == 0 || std::strcmp(argv[i], "--prompt") == 0) && i + 1 < argc) {
+            prompt = argv[++i];
+        } else if ((std::strcmp(argv[i], "-n") == 0 || std::strcmp(argv[i], "--n-predict") == 0) && i + 1 < argc) {
+            if (!ParseIntArg(argv[++i], n_predict)) {
+                std::cerr << "Invalid --n-predict value. Expected a non-negative integer.\n";
+                return 1;
+            }
+        } else if (std::strcmp(argv[i], "--temperature") == 0 && i + 1 < argc) {
+            if (!ParseFloatArg(argv[++i], temperature)) {
+                std::cerr << "Invalid --temperature value. Expected a non-negative float.\n";
+                return 1;
+            }
+        } else if (std::strcmp(argv[i], "--top-k") == 0 && i + 1 < argc) {
+            if (!ParseIntArg(argv[++i], top_k)) {
+                std::cerr << "Invalid --top-k value. Expected a non-negative integer.\n";
+                return 1;
+            }
+        } else if (std::strcmp(argv[i], "--seed") == 0 && i + 1 < argc) {
+            if (!ParseUintArg(argv[++i], seed)) {
+                std::cerr << "Invalid --seed value. Expected a non-negative integer.\n";
+                return 1;
+            }
+        } else if (std::strcmp(argv[i], "--dump-logits") == 0 && i + 1 < argc) {
+            dump_logits_dir = argv[++i];
+        } else if (std::strcmp(argv[i], "--tokenizer") == 0 && i + 1 < argc) {
+            tokenizer_path = argv[++i];
+        } else if (std::strcmp(argv[i], "--quant") == 0 && i + 1 < argc) {
+            if (!ParseQuantArg(argv[++i], quant_mode)) {
+                std::cerr << "Invalid --quant value. Supported values: q8_0, q4_0.\n";
+                return 1;
+            }
+        } else if (std::strcmp(argv[i], "--threads") == 0 && i + 1 < argc) {
+            if (!ParseIntArg(argv[++i], n_threads) || n_threads < 0) {
+                std::cerr << "Invalid --threads value.\n";
+                return 1;
+            }
+        } else if (std::strcmp(argv[i], "--backend") == 0 && i + 1 < argc) {
+            if (!ParseBackendArg(argv[++i], backend_config)) {
+                std::cerr << "Invalid --backend value. Supported values: cpu, cuda.\n";
+                return 1;
+            }
+        } else if (std::strcmp(argv[i], "--device") == 0 && i + 1 < argc) {
+            if (!ParseDeviceArg(argv[++i], backend_config)) {
+                std::cerr << "Invalid --device value. Expected a non-negative integer.\n";
+                return 1;
+            }
+        } else if (std::strcmp(argv[i], "-h") == 0 || std::strcmp(argv[i], "--help") == 0) {
+            PrintGenerateUsage(argv[0]);
+            return 0;
+        } else {
+            std::cerr << "Unknown or incomplete argument: " << argv[i] << "\n";
+            PrintGenerateUsage(argv[0]);
+            return 1;
+        }
+    }
+    // 检查后端类型
+    if (!CheckBackendOrPrint(backend_config)) {
+        return 1;
+    } 
+
+    std::cout << "mini-llama.cpp\n";
+    std::cout << "==============\n\n";
+    PrintBackendInfo(backend_config);
+
+
+    // 创建目录
+    if (!dump_logits_dir.empty()) {
+        try {
+            EnsureDumpDirectory(dump_logits_dir);
+        } catch (const std::exception& e) {
+            std::cerr << "Logits dump setup failed: " << e.what() << "\n";
+            return 1;
+        }
+    }
+    // 根据配置文件地址设置模型路径
+    if (config_path_set && model_path == "models/tiny/model.bin") {
+        model_path = std::filesystem::path(config_path).parent_path().string() + "/model.bin";
+    }
+
+    RequestContext request(RequestMode::Generate, backend_config.kind, model_path);
+
+    auto stage_start = RequestClock::now();
+    LoadedModel lm = LoadModelAndTokenizer(model_path, config_path_set ? config_path : "", tokenizer_path);
+    request.ModelLoad(stage_start, model_path);
+
+    if (!lm.model.loaded) {
+        request.SetError("Failed to load model: " + lm.model.load_error);
+        request.Finish();
+        PrintRequestTrace(request, std::cerr);
+        std::cerr << request.error() << "\n";
+        return 1;
+    }
+    if (!lm.tokenizer) {
+        request.SetError("Failed to load tokenizer.");
+        request.Finish();
+        PrintRequestTrace(request, std::cerr);
+        std::cerr << request.error() << "\n";
+        return 1;
+    }
+    if (lm.model.config.vocab_size < lm.tokenizer->vocab_size()) {
+        request.SetError("Model vocab_size must be at least " + std::to_string(lm.tokenizer->vocab_size()) +
+                         " for the tokenizer.");
+        request.Finish();
+        PrintRequestTrace(request, std::cerr);
+        std::cerr << request.error() << "\n";
+        return 1;
+    }
+
+
+    // 加载量化
+    Model& model = lm.model;
+    try {
+        stage_start = RequestClock::now();
+        ApplyQuantOverride(model, quant_mode);
+        request.Quantize(stage_start, QuantModeToString(quant_mode));
+    } catch (const std::exception& e) {
+        request.SetError("Quantization failed: " + std::string(e.what()));
+        request.Finish();
+        PrintRequestTrace(request, std::cerr);
+        std::cerr << request.error() << "\n";
+        return 1;
+    }
+    // 加载后端
+    try {
+        if (!PrepareCudaWeightsOrPrint(model, backend_config)) {
+            request.SetError("CUDA weight preparation failed");
+            request.Finish();
+            PrintRequestTrace(request, std::cerr);
+            std::cerr << request.error() << "\n";
+            return 1;
+        }
+    } catch (const std::exception& e) {
+        request.SetError("CUDA weight preparation failed: " + std::string(e.what()));
+        request.Finish();
+        PrintRequestTrace(request, std::cerr);
+        std::cerr << request.error() << "\n";
+        return 1;
+    }
+    // prompt加载
+    std::unique_ptr<ITokenizer>& tokenizer = lm.tokenizer;
+    stage_start = RequestClock::now();
+    std::vector<int> tokens = tokenizer->Encode(prompt);
+    request.Tokenize(stage_start, tokens.size(), "prompt");
+
+    std::cout << "prompt: " << prompt << "\n";
+    std::cout << "tokens: [";
+    for (size_t i = 0; i < tokens.size(); ++i) {
+        if (i > 0) {
+            std::cout << ", ";
+        }
+        std::cout << tokens[i];
+    }
+    std::cout << "]\n";
+    // 线程数
+    SetThreadCount(n_threads);
+    std::cout << "sampling: temperature=" << temperature << ", top_k=" << top_k << ", seed=" << seed << "\n";
+    std::cout << "quant: " << QuantModeToString(quant_mode) << "\n";
+    std::cout << "threads: " << GetThreadCount() << "\n\n";
+    if (backend_config.kind == BackendKind::Cuda) {
+        PrintCudaExecutionSummary(model);
+        std::cout << "\n";
+    }
+    // 提示词太长
+    if (tokens.size() > static_cast<size_t>(model.config.max_seq_len)) {
+        request.SetError("Prompt is too long for max_seq_len=" + std::to_string(model.config.max_seq_len) + ".");
+        request.Finish();
+        PrintRequestTrace(request, std::cerr);
+        std::cerr << request.error() << "\n";
+        return 1;
+    }
+    // 提示词加输出太长
+    if (tokens.size() + static_cast<size_t>(n_predict) > static_cast<size_t>(model.config.max_seq_len)) {
+        request.SetError("Requested tokens exceed context window.");
+        request.Finish();
+        PrintRequestTrace(request, std::cerr);
+        std::cerr << request.error() << "\n";
+        return 1;
+    }
+    // 上下文
+    Context ctx(model, backend_config.kind);
+    // 采样器
+    SamplingParams sampling_params(temperature, top_k, seed);
+    Sampler sampler(sampling_params);
+
+    const size_t prompt_len = tokens.size();
+    int step = 0;
+    try {
+        Tensor logits;
+        std::cout << "prefill..." << std::endl;
+        stage_start = RequestClock::now();
+        // 填充prefill
+        if (!dump_logits_dir.empty()) {
+            for (int i = 0; i < tokens.size(); ++i) {
+                Batch prefill_step(tokens[i], static_cast<int>(i));
+                logits = ForwardBatch(ctx, model, prefill_step);
+                ++ctx.prefill_len;
+                DumpLogits(logits, dump_logits_dir, step);
+                ++step;
+            }
+        } else {
+            Batch prefill(tokens, 0);
+            logits = ForwardBatch(ctx, model, prefill);
+            ctx.prefill_len += static_cast<int>(tokens.size());
+        }
+        request.Prefill(stage_start, prompt_len,
+                        dump_logits_dir.empty() ? "batch" : "step_dump");
+        
+
+        // 根据预期长度进行decode
+        if (n_predict > 0) {
+            stage_start = RequestClock::now();
+            int next_token = sampler.Sample(logits, sampling_params); 
+            request.Sample(stage_start);
+            tokens.push_back(next_token);
+
+            std::cout << "decode loop..." << std::endl;
+            for (int i = 1; i < n_predict; ++i) {
+                const size_t pos = tokens.size() - 1;
+                Batch decode_batch(tokens.back(), pos);
+                stage_start = RequestClock::now();
+                logits = ForwardBatch(ctx, model, decode_batch);
+                request.Decode(stage_start, pos);
+                ++ctx.decode_len;
+                ++request.decode_tokens_;
+                if (!dump_logits_dir.empty()) {
+                    DumpLogits(logits, dump_logits_dir, step);
+                    ++step;
+                }
+
+                // 采样生成,插入队尾
+                stage_start = RequestClock::now();
+                int next_token = sampler.Sample(logits, sampling_params);
+                request.Sample(stage_start);
+                tokens.push_back(next_token);
+                if (next_token == tokenizer->eos_id()) {
+                    break;
+                }
+            }
+        } else {
+            std::cout << "decode loop skipped.\n";
+        }
+    } catch (const std::exception& e) {
+        request.SetError("Prefill failed: " + std::string(e.what()));
+        request.Finish();
+        PrintRequestTrace(request, std::cerr);
+        std::cerr << request.error() << "\n";
+        return 1;
+    }
+  
+    std::vector<int> generated(tokens.begin() + prompt_len, tokens.end()); // decode阶段的
+    // 磁盘写入
+    if (!dump_logits_dir.empty()) {
+        try {
+            DumpGeneratedTokens(generated, dump_logits_dir);
+        } catch (const std::exception& e) {
+            request.SetError("Logits dump failed: " + std::string(e.what()));
+            request.Finish();
+            PrintRequestTrace(request, std::cerr);
+            std::cerr << request.error() << "\n";
+            return 1;
+        }
+    }
+
+    // 计算采样时间, 结束请求
+    request.generated_tokens_ = static_cast<int>(generated.size());
+    request.RecordEvent(TraceEventType::sample, request.sample_ms_, request.generated_tokens_, "generated_tokens");
+    request.Finish();
+
+    std::cout << "\ngenerated tokens: [";
+    for (size_t i = 0; i < generated.size(); ++i) {
+        if (i > 0) {
+            std::cout << ", ";
+        }
+        std::cout << generated[i];
+    }
+    std::cout << "]\n";
+
+    std::string generated_text = tokenizer->Decode(generated);
+    std::cout << "generated text: \"" << generated_text << "\"\n";
+    if (backend_config.kind == BackendKind::Cuda) {
+        std::cout << "\n";
+        PrintCudaRuntimeSummary(model);
+    }
+    PrintRequestTrace(request);
+
+    return 0;
+}
+
+int main(int argc, char** argv) {
+    if (argc < 2) {
+        return 1;
+    }
+    RunGenerate(argc, argv);
 }

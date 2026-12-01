@@ -70,7 +70,7 @@ mini_llama/
 │       ├── special_tokens.json     # BOS/EOS/UNK/PAD ID，缺省为 -1
 │       └── chat_template.txt      # GGUF 中存在时导出的原始模板
 ├── test/                          # GoogleTest 单元测试与 Python 脚本测试
-│   ├── CMakeLists.txt              # 下载 GoogleTest、构建十九个测试程序、注册 CTest 并部署 MinGW 运行库
+│   ├── CMakeLists.txt              # 下载 GoogleTest、构建二十个测试程序、注册 CTest 并部署 MinGW 运行库
 │   ├── test_tensor.cpp             # Tensor 访问、AssertShape、Reshape 移植与边界测试
 │   ├── test_ops.cpp                # 六个已实现基础算子的数值、形状与边界验收，CTest 标签 ops
 │   ├── test_backend.cpp            # 后端名称解析、CPU 校验、执行说明及 CUDA 接口抛错测试，CTest 标签 backend
@@ -91,6 +91,7 @@ mini_llama/
 │   ├── test_batch.cpp              # 批次构造与下标查询的 4 项移植测试及 3 项补充测试，CTest 标签 batch
 │   ├── test_context.cpp            # Context 初始化与请求隔离的 2 项补充测试，CTest 标签 context
 │   ├── test_forward.cpp            # 24 项批次入口校验、CPU 前向、GQA 与 RoPE 测试；覆盖位置溢出与失败前状态保护，CTest 标签 forward
+│   ├── test_generate.cpp           # RunGenerate 的参数、生成、错误跟踪、逐步 logits 和线程参数测试，CTest 标签 generate
 │   └── test_request_context.cpp    # 请求 trace 的 3 项适配移植测试及 4 项补充测试，CTest 标签 request_context
 ├── docs/                          # Git 忽略：本地文档
 │   ├── llama-inference-reading.md  # Llama 推理架构资料：中文优先、课程模块对应与阅读顺序
@@ -120,6 +121,7 @@ mini_llama/
 │   │   ├── test/batch_tests.exe    # 批次构造测试程序
 │   │   ├── test/context_tests.exe  # Context 初始化与请求隔离测试程序
 │   │   ├── test/forward_tests.exe  # 前向输入检查与 CPU 前向测试程序
+│   │   ├── test/generate_tests.exe # 单次生成入口测试程序
 │   │   ├── test/request_context_tests.exe # 请求 trace 测试程序
 │   │   ├── test/*.dll             # 与构建编译器配套的 MinGW 运行库，避免 PATH 中旧版本冲突
 │   │   ├── ctest-run.log          # 最新全量测试输出

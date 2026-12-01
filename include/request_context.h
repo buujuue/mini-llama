@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <ratio>
 #include <string>
 #include <vector>
 
@@ -31,6 +32,10 @@ struct TraceEvent{
 
 using RequestClock = std::chrono::steady_clock;
 
+inline double ElapsedMS(RequestClock::time_point begin) {
+    return std::chrono::duration<double, std::milli>(RequestClock::now() - begin).count();
+}
+
 class RequestContext {
 public:
     RequestContext(RequestMode mode, BackendKind backend, const std::string& model_path);
@@ -38,19 +43,19 @@ public:
     void RecordEvent(TraceEventType type, double elapsed_ms, size_t tokens,const std::string& detail); 
     void SetError(const std::string& message){error_ = message;}
     bool IsError() const {return !error_.empty();}
+    const std::string& error() const {return error_;}
     std::string FormatRequestTraceSummary() const;
     std::vector<std::string> FormatRequestTraceEvents() const;
-private: 
-    static std::size_t request_counter_;
-
-    std::string trace_id_;
-    RequestMode mode_;
-    BackendKind backend_;
-    std::string model_path_;
-
-    RequestClock::time_point start_time_;
-    double total_ms_ = 0.0;
-
+    void ModelLoad(RequestClock::time_point begin, std::string& model_path);
+    void Quantize(RequestClock::time_point begin, const std::string& detail);
+    void Tokenize(RequestClock::time_point begin, size_t prompt_tokens,
+                  const std::string& detail);
+    void Prefill(RequestClock::time_point begin, size_t prefill_tokens,
+                 const std::string& detail);
+    void Decode(RequestClock::time_point begin, size_t pos);
+    void Sample(RequestClock::time_point begin);
+ 
+    
     size_t prompt_tokens_ = 0;
     size_t prefill_tokens_ = 0;
     size_t decode_tokens_ = 0;
@@ -62,6 +67,19 @@ private:
     double decode_ms_ = 0.0;
     double sample_ms_ = 0.0;
 
+private: 
+    static std::size_t request_counter_;
+
+    std::string trace_id_;
+    RequestMode mode_;
+    BackendKind backend_;
+    std::string model_path_;
+
+    RequestClock::time_point start_time_;
+    double total_ms_ = 0.0;
+
+
+
     std::string error_;
     std::vector<TraceEvent> events_;
 
@@ -69,7 +87,6 @@ private:
     static const char* ToString(BackendKind backend);
     static const char* ToString(TraceEventType type);
 
-    double ElapsedMS(RequestClock::time_point begin);
     std::string NewTraceId();
     void Start();
 };

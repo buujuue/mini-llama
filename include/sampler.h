@@ -8,6 +8,10 @@ struct SamplingParams {
     float temperature = 0.0f;
     int top_k = 0;  // 0 表示禁用 Top-k。
     unsigned int seed = 0;  // 仅构造 Sampler 时使用，0 表示使用随机设备。
+
+    SamplingParams() = default;
+    SamplingParams(float temperature, int top_k, unsigned int seed = 0)
+        : temperature(temperature), top_k(top_k), seed(seed) {}
 };
 
 struct Candidate {
@@ -21,6 +25,7 @@ class Sampler {
 public:
     explicit Sampler(unsigned int seed = 0);
     explicit Sampler(const SamplingParams& params);
+    Sampler(float temperature, int top_k, unsigned int seed);
 
     int Sample(const Tensor& logits, const SamplingParams& params);
 

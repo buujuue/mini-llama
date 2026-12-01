@@ -210,9 +210,12 @@ static Tensor FfnForward(const Model& model, const std::string& layer_prefix, co
             + std::to_string(static_cast<int>(backend)) + "。");
     }
 
+    // gate 和 up 两个分支将输入从 dim 映射到 hidden_dim。
     Tensor gate = ForwardLinear(model, gate_name, h, lw.w_gate, backend);
     Tensor up = ForwardLinear(model, up_name, h, lw.w_up, backend);
+    // SwiGLU 门控：SiLU(gate) 与 up 逐元素相乘。
     Tensor ffn_hidden = ForwardSwiGlu(model, gate, up, backend);
+    // 将门控结果从 hidden_dim 投影回 dim。
     return ForwardLinear(model, down_name, ffn_hidden, lw.w_down, backend);
 }
 
@@ -227,36 +230,45 @@ Tensor ForwardLayer(Context& ctx, const Model& model, const Tensor& x, int layer
 
     const std::string layer_prefix = "layers." + std::to_string(layer) + ".";
 
+    // 注意力计算前，先对输入做 RMSNorm 归一化。
     Tensor h = ForwardRmsNorm(model, x, lw.attention_norm, config.rms_norm_eps, backend);
 
     Tensor q_flat;
     Tensor k_flat;
     Tensor v_flat;
 
+    // 将归一化后的输入投影为 Q、K、V。
     ForwardQkvProjection(model, layer_prefix, h, lw, q_flat, k_flat, v_flat, backend);
 
+    // 按注意力头拆分 Q、K、V；GQA 允许 K/V 头数少于 Q。
     Tensor q = q_flat.Reshape({heads_num, head_dim}, "forward_layer q");
     Tensor k = k_flat.Reshape({kv_heads_num, head_dim}, "forward_layer k");
     Tensor v = v_flat.Reshape({kv_heads_num, head_dim}, "forward_layer v");
 
+    // 对 Q、K 应用 RoPE，加入当前位置的信息。
     ForwardRope(model, q, k, pos, config.rope_theta, config.rope_type, backend);
 
+    // 缓存当前 K/V，并结合历史缓存计算因果注意力。
     Tensor attn_out = AttentionForward(model, q, k, v, pos, layer, ctx.kv_cache, heads_num,  kv_heads_num, head_dim, backend);
 
+    // 拼接各头输出，再通过 wo 投影回模型维度。
     Tensor attn_out_flat = attn_out.Reshape({1, heads_num * head_dim}, "forward_layer attn_out");
 
     Tensor attn_proj = ForwardLinear(model, layer_prefix + "wo", attn_out_flat, lw.wo, BackendKind::Cpu);
     attn_proj.AssertShape({1, dim}, "forward_layer attn_proj");
 
+    // 恢复为一维向量，与原始输入相加，完成第一次残差连接。
     Tensor attn_proj_1d = attn_proj.Reshape({dim}, "forward_layer attn_proj 1d");
     Tensor x_attn = ForwardAdd(model, x, attn_proj_1d, backend);
 
+    // FFN 计算前先归一化，再通过前馈网络变换特征。
     Tensor h2 = ForwardRmsNorm(model, x_attn, lw.ffn_norm, config.rms_norm_eps, BackendKind::Cpu);
     
     Tensor ff = FfnForward(model, layer_prefix, h2, lw, BackendKind::Cpu);
 
     ff.AssertShape({dim}, "forward_layer ffn");
 
+    // 将 FFN 输出与 x_attn 相加，完成第二次残差连接。
     return ForwardAdd(model, x_attn, ff, BackendKind::Cpu);
 }
 

@@ -11,14 +11,11 @@
 #include <stdexcept>
 #include <string>
 #include <system_error>
-#include <type_traits>
 #include <vector>
 
 #include "tokenizer.h"
 
 namespace {
-
-static_assert(std::is_same_v<JsonVocabTokenizer, JsonVocabTokenizor>);
 
 // 每个测试在当前测试工作目录创建独立输入文件，不依赖 models/ 或 references/。
 class TokenizerFileTest : public testing::Test {

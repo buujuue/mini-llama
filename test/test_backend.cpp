@@ -30,23 +30,23 @@ TEST(BackendTest, NamesBackendKinds) {
 
 TEST(BackendTest, AcceptsCpuConfigWithoutDevice) {
     BackendConfig config;
-    EXPECT_NO_THROW(ValidateBackend(config));
+    EXPECT_NO_THROW(CheckBackend(config));
 
     config.device_id = 7;
-    EXPECT_NO_THROW(ValidateBackend(config));
+    EXPECT_NO_THROW(CheckBackend(config));
 }
 
 TEST(BackendTest, RejectsDeviceWithCpuBackend) {
     BackendConfig config;
     config.device_id = 0;
     config.device_id_set = true;
-    EXPECT_THROW(ValidateBackend(config), std::runtime_error);
+    EXPECT_THROW(CheckBackend(config), std::runtime_error);
 }
 
 TEST(BackendTest, RejectsCudaBackend) {
     BackendConfig config;
     config.kind = BackendKind::Cuda;
-    EXPECT_THROW(ValidateBackend(config), std::logic_error);
+    EXPECT_THROW(CheckBackend(config), std::logic_error);
 }
 
 TEST(BackendTest, DescribesCpuExecution) {

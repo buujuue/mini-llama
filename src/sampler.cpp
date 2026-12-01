@@ -18,6 +18,9 @@ Sampler::Sampler(unsigned int seed) {
 
 Sampler::Sampler(const SamplingParams& params) : Sampler(params.seed) {}
 
+Sampler::Sampler(float temperature, int top_k, unsigned int seed)
+    : Sampler(SamplingParams(temperature, top_k, seed)) {}
+
 void Sampler::CheckLogits(const Tensor& logits) const {
     if (logits.size() == 0) {
         throw std::runtime_error(

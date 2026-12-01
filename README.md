@@ -8,7 +8,7 @@ mini_llama 是一个面向 Llama 大语言模型推理的 C++17 学习与实践�
 
 - **张量容器**：`Tensor` 提供连续数据存储、形状查询、通用及 1D–4D 索引访问，并检查形状和索引边界。
 - **基础算子**：矩阵乘法（Matmul）、线性变换（Linear）、均方根归一化（RmsNorm）、Softmax、SwiGLU 和旋转位置编码（RoPE，支持 Normal 与 NeoX 两种布局）。
-- **分词器**：ASCII、JSON 词表最长匹配和字节级 BPE（课程简化实现），以及 JSON/ASCII 回退和 BPE 创建接口。保留原有 `JsonVocabTokenizor` 名称，并提供与实例一致的 `JsonVocabTokenizer` 别名。
+- **分词器**：ASCII、JSON 词表最长匹配和字节级 BPE（课程简化实现），以及 JSON/ASCII 回退和 BPE 创建接口。JSON 词表分词器统一使用 `JsonVocabTokenizer` 名称。
 - **前缀树**：`RadixTree` 支持 token 序列插入、压缩节点分裂、最长公共前缀长度查询、去重计数和清空，用于前缀缓存索引；不持有 KV cache 数据。
 - **批处理与上下文**：`Batch` 构造单 token 或序列批次，通过 `GetPos(int i)` 按起始位置与下标计算连续位置；`Context` 绑定模型、按配置初始化独立 KV cache 与请求状态。
 - **请求跟踪**：`RequestContext` 提供 trace ID、请求计时、事件记录、错误状态与只读摘要/事件格式化。
@@ -16,7 +16,7 @@ mini_llama 是一个面向 Llama 大语言模型推理的 C++17 学习与实践�
 - **会话状态**：`ChatSession` 管理消息、token 历史、前缀缓存和累计统计；`ChatMessage` 使用 `ChatRole` 枚举保存角色。
 - **提示词构建**：`PromptBuilder` 将消息历史构造成纯文本、内置 Qwen2 或课程简化 Jinja 模板文本，角色名适配 `ChatRole`；`LoadChatTemplateFromGguf` 读取 GGUF 模板并提供 Qwen2 架构回退。
 - **终端交互**：`Terminal` 提供提示符、逐行输入、流式 token 输出，以及帮助、会话统计和采样参数展示。
-- **后端配置**：`BackendConfig`、`ParseBackendKind`、`ValidateBackend` 与 `BackendExecutionNote` 提供 CPU/CUDA 名称解析和配置校验；当前仅实现 CPU，CUDA 查询与执行说明抛出异常。
+- **后端配置**：`BackendConfig`、`ParseBackendKind`、`CheckBackend` 与 `BackendExecutionNote` 提供 CPU/CUDA 名称解析和配置校验；当前仅实现 CPU，CUDA 查询与执行说明抛出异常。
 - **GGUF 模型加载**使用 `LoadGgufModel` 读取 GGUF v3 的 F32、F16、Q8_0、Q4_0、Q4_1 权重，统一转换为 F32 `Tensor`，支持 GQA、可选注意力偏置及输出权重回退。
 - **单元测试**：使用 GoogleTest 和 CTest 验证张量访问、算子数值结果、形状约束、分词器、KV cache、前缀树、批次构造、上下文初始化与请求跟踪；分词器测试自行生成小词表，无需下载模型。
 
@@ -81,6 +81,8 @@ Linux / WSL 将构建目录改为 `build/linux`。`RequestContext` 的各阶段�
 ```powershell
 ctest --test-dir build/windows -C Debug -L forward --output-on-failure
 ```
+
+单次生成测试使用 `ctest --test-dir build/windows -C Debug -L generate --output-on-failure`。Linux / WSL 使用 `build/linux` 并省略 `-C Debug`。测试使用自建 F32 小模型，覆盖生成 token、上下文上限、加载失败、请求跟踪和逐步 logits。
 
 2026-11-03 最新 Windows / MinGW Debug 验证：编译成功，183 项测试全部通过，包含 50 项算子测试及此前失败的 Batch、GQA 和 NeoX 测试。本轮测试适配为 7 处 `Rope` 调用显式传入 `RopeType::Normal`，未修改功能代码；完整输出位于 `build/windows/ctest-run.log`。
 
