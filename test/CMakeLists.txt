@@ -66,50 +66,41 @@ target_link_libraries(gguf_tokenizer_tests PRIVATE mini_llama GTest::gtest_main)
 target_compile_definitions(gguf_tokenizer_tests PRIVATE
     MINI_LLAMA_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 
-# 通过静态库调用加载器，并使用现有批次和 KV cache 实现验证前向入口。
-add_executable(gguf_loader_tests test_gguf_loader.cpp
-               "${PROJECT_SOURCE_DIR}/src/batch.cpp" "${PROJECT_SOURCE_DIR}/src/kv_cache.cpp")
+add_executable(gguf_loader_tests test_gguf_loader.cpp)
 target_link_libraries(gguf_loader_tests PRIVATE mini_llama GTest::gtest_main)
 
 # test_gguf_shapes.cpp 包含加载器实现，独立覆盖内部形状映射、解码和校验。
 add_executable(gguf_shape_tests test_gguf_shapes.cpp)
 target_link_libraries(gguf_shape_tests PRIVATE mini_llama GTest::gtest_main)
 
-# KV cache 尚未加入静态库，仅在测试目标中编译现有实现。
-add_executable(kv_cache_tests test_kv_cache.cpp "${PROJECT_SOURCE_DIR}/src/kv_cache.cpp")
+add_executable(kv_cache_tests test_kv_cache.cpp)
 target_link_libraries(kv_cache_tests PRIVATE mini_llama GTest::gtest_main)
 
 add_executable(radix_tree_tests test_radix_tree.cpp)
 target_link_libraries(radix_tree_tests PRIVATE mini_llama GTest::gtest_main)
 
-# 与 KV cache 一致，先在测试目标中编译尚未加入静态库的实现。
-add_executable(batch_tests test_batch.cpp "${PROJECT_SOURCE_DIR}/src/batch.cpp")
+add_executable(batch_tests test_batch.cpp)
 target_link_libraries(batch_tests PRIVATE mini_llama GTest::gtest_main)
 
-add_executable(request_context_tests test_request_context.cpp
-               "${PROJECT_SOURCE_DIR}/src/request_context.cpp")
+add_executable(request_context_tests test_request_context.cpp)
 target_link_libraries(request_context_tests PRIVATE mini_llama GTest::gtest_main)
 
-add_executable(context_tests test_context.cpp "${PROJECT_SOURCE_DIR}/src/kv_cache.cpp")
+add_executable(context_tests test_context.cpp)
 target_link_libraries(context_tests PRIVATE mini_llama GTest::gtest_main)
 
 # test_forward.cpp 直接包含 forward.cpp，保留内部注意力和 RoPE 的数值测试。
-add_executable(forward_tests test_forward.cpp "${PROJECT_SOURCE_DIR}/src/kv_cache.cpp"
-               "${PROJECT_SOURCE_DIR}/src/batch.cpp")
+add_executable(forward_tests test_forward.cpp)
 target_link_libraries(forward_tests PRIVATE mini_llama GTest::gtest_main)
 
+add_executable(debug_tests test_debug.cpp)
+target_link_libraries(debug_tests PRIVATE mini_llama GTest::gtest_main)
+
 # 测试直接调用 main.cpp 中的内部入口，由 GoogleTest 提供 main。
-add_executable(generate_tests test_generate.cpp
-               "${PROJECT_SOURCE_DIR}/src/batch.cpp"
-               "${PROJECT_SOURCE_DIR}/src/kv_cache.cpp"
-               "${PROJECT_SOURCE_DIR}/src/request_context.cpp")
+add_executable(generate_tests test_generate.cpp)
 target_compile_definitions(generate_tests PRIVATE MINI_LLAMA_NO_MAIN)
 target_link_libraries(generate_tests PRIVATE mini_llama GTest::gtest_main)
 
-add_executable(run_chat_tests test_run_chat.cpp
-               "${PROJECT_SOURCE_DIR}/src/batch.cpp"
-               "${PROJECT_SOURCE_DIR}/src/kv_cache.cpp"
-               "${PROJECT_SOURCE_DIR}/src/request_context.cpp")
+add_executable(run_chat_tests test_run_chat.cpp)
 target_compile_definitions(run_chat_tests PRIVATE MINI_LLAMA_NO_MAIN)
 target_link_libraries(run_chat_tests PRIVATE mini_llama GTest::gtest_main)
 
@@ -134,5 +125,6 @@ gtest_discover_tests(batch_tests PROPERTIES TIMEOUT 10 LABELS batch)
 gtest_discover_tests(request_context_tests PROPERTIES TIMEOUT 10 LABELS request_context)
 gtest_discover_tests(context_tests PROPERTIES TIMEOUT 10 LABELS context)
 gtest_discover_tests(forward_tests PROPERTIES TIMEOUT 10 LABELS forward)
+gtest_discover_tests(debug_tests PROPERTIES TIMEOUT 10 LABELS debug)
 gtest_discover_tests(generate_tests PROPERTIES TIMEOUT 10 LABELS generate)
 gtest_discover_tests(run_chat_tests PROPERTIES TIMEOUT 10 LABELS run_chat)

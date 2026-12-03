@@ -8,9 +8,11 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -19,6 +21,7 @@
 #include "batch.h"
 #include "chat.h"
 #include "context.h"
+#include "debug.h"
 #include "forward.h"
 #include "gguf_loader.h"
 #include "gguf_tokenizer.h"
@@ -228,7 +231,8 @@ static LoadedModel LoadModelAndTokenizer(
     std::string config_path;
     std::string tokenizer_path;
     bool is_gguf = false;
-    if (std::filesystem::is_directory(path)) {
+    const bool is_directory = std::filesystem::is_directory(path);
+    if (is_directory) {
         std::filesystem::path bin_path = std::filesystem::path(path) / "model.bin";
         std::filesystem::path json_path = std::filesystem::path(path) / "model.json";
         auto candidates = FindGgufInDirectory(path);
@@ -238,6 +242,8 @@ static LoadedModel LoadModelAndTokenizer(
             model_path = gguf_path;
             is_gguf = true;
         }
+    } else {
+        is_gguf = IsGgufFile(path);
     }
     
     if (is_gguf){
@@ -265,15 +271,15 @@ static LoadedModel LoadModelAndTokenizer(
         // 加载模板
         result.chat_template = LoadChatTemplateFromGguf(model_path);
     } else {
-        if (std::filesystem::is_directory(path)) {
-            model_path = path + "/model.bin";
-            config_path = path + "/model.json";
+        if (is_directory) {
+            model_path = (std::filesystem::path(path) / "model.bin").string();
+            config_path = (std::filesystem::path(path) / "model.json").string();
         } else {
             model_path = path;
             if (!explicit_config_path.empty()) {
                 config_path = explicit_config_path;
             } else {
-                config_path = std::filesystem::path(path).parent_path().string() + "/model.json";
+                config_path = (std::filesystem::path(path).parent_path() / "model.json").string();
             }
         }
         result.model = LoadModel(config_path, model_path);
@@ -284,8 +290,7 @@ static LoadedModel LoadModelAndTokenizer(
             tokenizer_path = explicit_tokenizer_path;
         }
         if (tokenizer_path.empty()) {
-            std::filesystem::path dir = std::filesystem::is_directory(path) ? std::filesystem::path(path)
-                                                                            : std::filesystem::path(path).parent_path();
+            std::filesystem::path dir = std::filesystem::path(model_path).parent_path();
             std::filesystem::path auto_vocab = dir / "vocab.json";
             if (std::filesystem::exists(auto_vocab)) {
                 tokenizer_path = auto_vocab.string();
@@ -1049,9 +1054,127 @@ static int RunChat(int argc, char** argv){
     return 0;
 }
 
+static void PrintBenchUsage(const char* prog) {
+    std::cout << "Usage: " << prog << " bench <model-path|dir> [options]\n"
+              << "  -p, --prompt <text>   Input prompt (default: hello)\n"
+              << "  -n, --n-predict <n>   Maximum tokens to generate (default: 64)\n"
+              << "  --seed <n>            Sampler seed (default: 0)\n"
+              << "  --tokenizer <path>    Path to the tokenizer vocab.json\n"
+              << "  --backend cpu         Execution backend (default: cpu)\n"
+              << "  --verbose             Print tensor, logits, and KV cache diagnostics\n"
+              << "  -h, --help            Show this help\n";
+}
+
+static int RunBench(int argc, char** argv) {
+    if (argc < 3) {
+        std::cerr << "Missing model path.\n";
+        PrintBenchUsage(argv[0]);
+        return 1;
+    }
+
+    const std::string model_path = argv[2];
+    if (model_path == "-h" || model_path == "--help") {
+        PrintBenchUsage(argv[0]);
+        return 0;
+    }
+
+    std::string prompt = "hello";
+    int n_predict = 64;
+    unsigned int seed = 0;
+    std::string tokenizer_path;
+    BackendConfig backend_config;
+    bool verbose = false;
+
+    for (int i = 3; i < argc; ++i) {
+        const std::string option = argv[i];
+        if ((option == "-p" || option == "--prompt") && i + 1 < argc) {
+            prompt = argv[++i];
+        } else if ((option == "-n" || option == "--n-predict") && i + 1 < argc) {
+            if (!ParseIntArg(argv[++i], n_predict)) {
+                std::cerr << "Invalid --n-predict value. Expected a non-negative integer.\n";
+                return 1;
+            }
+        } else if (option == "--seed" && i + 1 < argc) {
+            if (!ParseUintArg(argv[++i], seed)) {
+                std::cerr << "Invalid --seed value. Expected an unsigned integer.\n";
+                return 1;
+            }
+        } else if (option == "--tokenizer" && i + 1 < argc) {
+            tokenizer_path = argv[++i];
+        } else if (option == "--backend" && i + 1 < argc) {
+            if (!ParseBackendArg(argv[++i], backend_config)) {
+                std::cerr << "Invalid --backend value. Expected cpu.\n";
+                return 1;
+            }
+        } else if (option == "--verbose") {
+            verbose = true;
+        } else if (option == "-h" || option == "--help") {
+            PrintBenchUsage(argv[0]);
+            return 0;
+        } else {
+            std::cerr << "Unknown or incomplete argument: " << option << '\n';
+            PrintBenchUsage(argv[0]);
+            return 1;
+        }
+    }
+
+    if (!CheckBackendOrPrint(backend_config)) {
+        return 1;
+    }
+
+    try {
+        const LoadedModel loaded = LoadModelAndTokenizer(model_path, "", tokenizer_path);
+        if (!loaded.model.loaded) {
+            std::cerr << "Failed to load model: " << loaded.model.load_error << '\n';
+            return 1;
+        }
+        const auto vocab_size = static_cast<std::size_t>(loaded.tokenizer->vocab_size());
+        if (loaded.model.config.vocab_size < vocab_size) {
+            std::cerr << "Model vocab_size must be at least " << vocab_size << " for the tokenizer.\n";
+            return 1;
+        }
+        const auto tokens = loaded.tokenizer->Encode(prompt);
+        if (tokens.empty()) {
+            std::cerr << "Prompt produced no tokens.\n";
+            return 1;
+        }
+        if (tokens.size() > loaded.model.config.max_seq_len) {
+            std::cerr << "Prompt too long.\n";
+            return 1;
+        }
+
+        std::cout << "Benchmark: " << model_path << '\n';
+        PrintBackendInfo(backend_config);
+        std::cout << "  prompt: \"" << prompt << "\" (" << tokens.size() << " tokens)\n";
+        const BenchmarkResult result = RunBenchmark(loaded.model, tokens, n_predict, seed, verbose);
+
+        std::ostringstream output;
+        output << "Results:\n"
+               << "  prompt tokens:     " << result.n_prompt_tokens << '\n'
+               << "  generated tokens:  " << result.n_generated_tokens << '\n'
+               << "  Decode tokens:     " << result.n_decode_tokens << '\n'
+               << std::fixed << std::setprecision(2)
+               << "  prefill time:      " << result.prefill_ms << " ms\n"
+               << "  Decode time:       " << result.decode_ms << " ms\n"
+               << "  total time:        " << result.prefill_ms + result.decode_ms << " ms\n"
+               << "  tokens/s (total):  " << result.tokens_per_sec() << '\n'
+               << "  tokens/s (Decode): " << result.decode_tokens_per_sec() << '\n';
+        std::cout << output.str();
+    } catch (const std::exception& e) {
+        std::cerr << "Benchmark failed: " << e.what() << '\n';
+        return 1;
+    }
+    return 0;
+}
+
 #ifndef MINI_LLAMA_NO_MAIN
+static void PrintCliUsage(const char* prog) {
+    std::cout << "Usage: " << prog << " <generate|run|bench> [options]\n";
+}
+
 int main(int argc, char** argv) {
     if (argc < 2) {
+        PrintCliUsage(argv[0]);
         return 1;
     }
     std::string command = argv[1];
@@ -1059,6 +1182,14 @@ int main(int argc, char** argv) {
         return RunGenerate(argc, argv);
     } else if (command == "run") {
         return RunChat(argc, argv);
+    } else if (command == "bench") {
+        return RunBench(argc, argv);
+    } else if (command == "-h" || command == "--help") {
+        PrintCliUsage(argv[0]);
+        return 0;
     }
+    std::cerr << "Unknown command: " << command << '\n';
+    PrintCliUsage(argv[0]);
+    return 1;
 }
 #endif

@@ -11,13 +11,17 @@ add_library(mini_llama STATIC
     src/tensor.cpp
     src/backend.cpp
     src/ops.cpp
+    src/batch.cpp
+    src/kv_cache.cpp
     src/forward.cpp
     src/sampler.cpp
+    src/debug.cpp
     src/chat.cpp
     src/prompt_builder.cpp
     src/terminal.cpp
     src/loader.cpp
     src/radix_tree.cpp
+    src/request_context.cpp
     src/gguf.cpp
     src/gguf_loader.cpp
     src/tokenizer/ascii_tokenizer.cpp
@@ -33,6 +37,9 @@ target_include_directories(mini_llama PUBLIC
 if(MSVC)
     target_compile_options(mini_llama PUBLIC /utf-8)
 endif()
+
+add_executable(mini-llama src/main.cpp)
+target_link_libraries(mini-llama PRIVATE mini_llama)
 
 include(CTest)
 if(BUILD_TESTING)

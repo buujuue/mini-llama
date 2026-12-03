@@ -36,6 +36,10 @@ F16 转换与 Q8_0/Q4_0/Q4_1 解码公式适配自 `src/quant.cc`，加载后使
 `test/test_run_chat.cpp` 的显式词表和退出场景适配自 `scripts/test_mvp.py` 的
 `test_run_accepts_tokenizer_arg`。
 
+`include/debug.h`、`src/debug.cpp` 和 `test/test_debug.cpp` 适配自课程的
+`include/mini_llama/debug.h`、`src/debug.cc` 和 `tests/gtest/test_debug.cc`。
+`src/main.cpp` 的 `bench` 入口参考课程 `src/main.cc`，复用本项目的模型加载器和 CPU 前向路径。
+
 MIT License
 
 Copyright (c) 2026 yus3nable

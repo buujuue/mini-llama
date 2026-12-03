@@ -8,8 +8,8 @@ mini_llama/
 ├── GUIDE.md                       # 本文件：本地目录导航
 ├── README.md                      # 项目简介
 ├── CONTRIBUTING.md                # 项目提交规范、验证要求与 PR 审核流程
-├── THIRD_PARTY_NOTICES.md          # 课程 tokenizer/GGUF 元数据读取与分词器/GGUF 导出脚本/RadixTree/RequestContext/前向输入检查/采样器/会话/PromptBuilder/Terminal/模型描述解析器及移植测试的 MIT 许可
-├── CMakeLists.txt                 # C++17 静态库与 CTest 测试入口
+├── THIRD_PARTY_NOTICES.md          # 课程移植模块、debug 及相关测试的 MIT 许可
+├── CMakeLists.txt                 # C++17 静态库、mini-llama 命令行程序与 CTest 入口
 ├── .gitignore                     # 本地资料、配置和产物的忽略规则
 ├── .vscode/                       # Git 忽略：本地 VSCode 配置
 │   ├── settings.json              # CMake 按系统构建并同步编译数据库；clangd 在数据库生成前使用 include/ 与 C++17 备用参数
@@ -35,28 +35,30 @@ mini_llama/
 │   ├── context.h                   # Context：绑定模型，按配置初始化独立 KV cache 与请求状态
 │   ├── forward.h                   # 仅公开 ForwardBatch 批次前向接口，单 token 使用 Batch 构造
 │   ├── sampler.h                   # Candidate、SamplingParams 与 Sampler：仅公开 Sample 采样入口，Top-k 等辅助函数为私有
-│   ├── kv_cache.h                  # KvCache 写入与按层、位置、KV 头读取指针的接口
+│   ├── debug.h                     # BenchmarkResult、RunBenchmark 与张量、logits、KV cache 诊断接口
+│   ├── kv_cache.h                  # KvCache 形状查询、写入与按层、位置、KV 头读取指针的接口
 │   ├── radix_tree.h                # RadixTree：token 压缩前缀树、去重计数与最长公共前缀查询
 │   ├── request_context.h           # RequestContext：请求元数据、事件记录与公开只读 trace 格式化接口
 │   ├── tokenizer.h                 # ITokenizer、ASCII/JSON/BPE tokenizer 与创建接口
 │   └── gguf_tokenizer.h            # 从 GGUF 元数据直接加载字节级 BPE 的 GgufTokenizer 与工厂
 ├── src/                           # 自己实现的源文件
-│   ├── main.cpp                    # RunGenerate 与 RunChat 内部入口，由对应测试目标直接调用
+│   ├── main.cpp                    # mini-llama 的 generate、run 和 bench 命令入口
 │   ├── tensor.cpp                  # Tensor 实现与形状、索引检查
 │   ├── backend.cpp                 # CPU 后端解析/校验与执行说明；CUDA 查询接口抛出未实现异常
 │   ├── ops.cpp                     # Matmul/Linear Naive 实现，以及 RmsNorm、Softmax、SwiGlu、Rope
 │   ├── forward.cpp                 # 批次输入检查、CPU 注意力与 SwiGlu/FFN 前向；ForwardToken 为内部函数
 │   ├── sampler.cpp                 # 已接入静态库的贪心、温度与 Top-k 采样；Sample 按参数分派并校验输入
+│   ├── debug.cpp                   # 已接入静态库的 CPU prefill/decode 基准与诊断输出
 │   ├── chat.cpp                    # 已接入静态库的会话消息、token 历史、前缀缓存与累计统计；使用 ChatRole 枚举
 │   ├── prompt_builder.cpp          # 已接入静态库的提示词构建、课程简化 Jinja 解释器与 GGUF 模板读取/Qwen2 架构回退；角色名复用 RoleToString
 │   ├── terminal.cpp                # 已接入静态库的终端输入输出；数值展示不修改 stdout 的浮点格式
 │   ├── loader.cpp                  # 模型描述解析、枚举映射与完整性检查；按 TensorId 读取全局/逐层 F32 权重，LoadFailure 返回并记录加载错误
 │   ├── gguf.cpp                    # 已接入静态库的 GGUF v3 结构解析、张量边界检查、信息打印、v2/v3 类型化元数据与 F32/F16/Q4_0/Q4_1/Q8_0 原始张量读取
 │   ├── gguf_loader.cpp             # 已接入静态库的 GGUF 模型加载，完成形状映射、F32/F16/量化块解码、可选偏置、输出权重回退和全局/逐层校验
-│   ├── batch.cpp                   # 批次 token 复制、保存起始位置并按下标计算连续位置；当前仅在 batch_tests 中编译
-│   ├── kv_cache.cpp                # KV cache 实现；当前在 kv_cache_tests/context_tests/forward_tests 中编译
+│   ├── batch.cpp                   # 已接入静态库的批次 token 复制与连续位置计算
+│   ├── kv_cache.cpp                # 已接入静态库的 KV cache 读写实现
 │   ├── radix_tree.cpp              # 已接入静态库的 RadixTree 实现，支持节点分裂、清空和移动
-│   ├── request_context.cpp         # 请求计时、trace ID 与摘要/事件格式化；当前仅在 request_context_tests 中编译
+│   ├── request_context.cpp         # 已接入静态库的请求计时、trace ID 与摘要/事件格式化
 │   └── tokenizer/                 # 已接入静态库的 tokenizer 实现
 │       ├── ascii_tokenizer.cpp     # ASCII 编码与解码
 │       ├── json_vocab_tokenizer.cpp # JSON 词表加载、最长匹配编码、解码与 ASCII 回退工厂
@@ -71,7 +73,7 @@ mini_llama/
 │       ├── special_tokens.json     # BOS/EOS/UNK/PAD ID，缺省为 -1
 │       └── chat_template.txt      # GGUF 中存在时导出的原始模板
 ├── test/                          # GoogleTest 单元测试与 Python 脚本测试
-│   ├── CMakeLists.txt              # 下载 GoogleTest、构建二十一个测试程序、注册 CTest 并部署 MinGW 运行库
+│   ├── CMakeLists.txt              # 下载 GoogleTest、构建二十二个测试程序、注册 CTest 并部署 MinGW 运行库
 │   ├── test_tensor.cpp             # Tensor 访问、AssertShape、Reshape 移植与边界测试
 │   ├── test_ops.cpp                # 六个已实现基础算子的数值、形状与边界验收，CTest 标签 ops
 │   ├── test_backend.cpp            # 后端名称解析、CPU 校验、执行说明及 CUDA 接口抛错测试，CTest 标签 backend
@@ -92,7 +94,8 @@ mini_llama/
 │   ├── test_batch.cpp              # 批次构造与下标查询的 4 项移植测试及 3 项补充测试，CTest 标签 batch
 │   ├── test_context.cpp            # Context 初始化与请求隔离的 2 项补充测试，CTest 标签 context
 │   ├── test_forward.cpp            # 24 项批次入口校验、CPU 前向、GQA 与 RoPE 测试；覆盖位置溢出与失败前状态保护，CTest 标签 forward
-│   ├── cli_fixture.h               # RunGenerate 与 RunChat 共用的微型 F32 模型和标准流重定向
+│   ├── cli_fixture.h               # 生成、聊天和 debug 测试共用的微型 F32 模型和标准流重定向
+│   ├── test_debug.cpp              # 调试输出、吞吐公式与 RunBenchmark 的生成、零预测和上下文边界测试，CTest 标签 debug
 │   ├── test_generate.cpp           # RunGenerate 的参数、生成、错误跟踪、逐步 logits 和线程参数测试，CTest 标签 generate
 │   ├── test_run_chat.cpp           # RunChat 启动退出、命令、前缀复用、容量限制与 EOS 测试，CTest 标签 run_chat
 │   └── test_request_context.cpp    # 请求 trace 的 3 项适配移植测试及 4 项补充测试，CTest 标签 request_context
@@ -109,8 +112,10 @@ mini_llama/
 │   ├── vscode-linux/               # VSCode WSL/Linux 构建与测试编译数据库
 │   ├── vscode-win32/               # VSCode Windows 构建与编译数据库
 │   ├── linux/                      # Linux/WSL Debug 构建与 CTest 验证，复用本地 GoogleTest
+│   │   └── mini-llama              # Linux/WSL 命令行程序，支持 bench
 │   ├── windows/                    # Windows 本机验证使用的独立构建目录
 │   │   ├── _deps/                  # CMake 下载的 GoogleTest 源码和构建产物
+│   │   ├── mini-llama.exe           # Windows 单配置构建的命令行程序
 │   │   ├── test/tensor_tests.exe   # Tensor 测试程序
 │   │   ├── test/ops_tests.exe      # 基础算子测试程序
 │   │   ├── test/backend_tests.exe  # 后端配置与 CUDA 接口抛错测试程序
@@ -124,6 +129,7 @@ mini_llama/
 │   │   ├── test/batch_tests.exe    # 批次构造测试程序
 │   │   ├── test/context_tests.exe  # Context 初始化与请求隔离测试程序
 │   │   ├── test/forward_tests.exe  # 前向输入检查与 CPU 前向测试程序
+│   │   ├── test/debug_tests.exe    # 调试输出与基准测试程序
 │   │   ├── test/generate_tests.exe # 单次生成入口测试程序
 │   │   ├── test/run_chat_tests.exe  # 交互聊天入口测试程序
 │   │   ├── test/request_context_tests.exe # 请求 trace 测试程序
