@@ -30,10 +30,10 @@ struct TraceEvent{
     std::string datail;
 };
 
-using RequestClock = std::chrono::steady_clock;
+using SteadyClock = std::chrono::steady_clock;
 
-inline double ElapsedMS(RequestClock::time_point begin) {
-    return std::chrono::duration<double, std::milli>(RequestClock::now() - begin).count();
+inline double ElapsedMS(SteadyClock::time_point begin) {
+    return std::chrono::duration<double, std::milli>(SteadyClock::now() - begin).count();
 }
 
 class RequestContext {
@@ -46,14 +46,15 @@ public:
     const std::string& error() const {return error_;}
     std::string FormatRequestTraceSummary() const;
     std::vector<std::string> FormatRequestTraceEvents() const;
-    void ModelLoad(RequestClock::time_point begin, std::string& model_path);
-    void Quantize(RequestClock::time_point begin, const std::string& detail);
-    void Tokenize(RequestClock::time_point begin, size_t prompt_tokens,
+    void ModelLoad(SteadyClock::time_point begin, std::string& model_path);
+    void Quantize(SteadyClock::time_point begin, const std::string& detail);
+    void BuildPrompt(SteadyClock::time_point begin, std::string prompt_text);
+    void Tokenize(SteadyClock::time_point begin, size_t prompt_tokens,
                   const std::string& detail);
-    void Prefill(RequestClock::time_point begin, size_t prefill_tokens,
+    void Prefill(SteadyClock::time_point begin, size_t prefill_tokens,
                  const std::string& detail);
-    void Decode(RequestClock::time_point begin, size_t pos);
-    void Sample(RequestClock::time_point begin);
+    void Decode(SteadyClock::time_point begin, size_t pos);
+    void Sample(SteadyClock::time_point begin);
  
     
     size_t prompt_tokens_ = 0;
@@ -75,7 +76,7 @@ private:
     BackendKind backend_;
     std::string model_path_;
 
-    RequestClock::time_point start_time_;
+    SteadyClock::time_point start_time_;
     double total_ms_ = 0.0;
 
 

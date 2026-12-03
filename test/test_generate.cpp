@@ -6,58 +6,27 @@
 #include <gtest/gtest.h>
 
 #include <array>
-#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
-#include <iostream>
 #include <iterator>
-#include <sstream>
 #include <stdexcept>
 #include <string>
-#include <system_error>
 #include <vector>
 
+#include "cli_fixture.h"
 #include "../src/main.cpp"
 
 namespace {
 
 namespace fs = std::filesystem;
+using mini_llama::test::CliResult;
+using mini_llama::test::InvokeCli;
+using mini_llama::test::TinyF32ModelTest;
 
-class CaptureStream {
-public:
-    explicit CaptureStream(std::ostream& stream)
-        : stream_(stream), original_(stream.rdbuf(buffer_.rdbuf())) {}
-
-    ~CaptureStream() { stream_.rdbuf(original_); }
-
-    std::string str() const { return buffer_.str(); }
-
-private:
-    std::ostream& stream_;
-    std::ostringstream buffer_;
-    std::streambuf* original_;
-};
-
-struct GenerateResult {
-    int code;
-    std::string output;
-    std::string error;
-};
-
-GenerateResult InvokeGenerate(const std::vector<std::string>& options) {
-    std::vector<std::string> args{"mini-llama", "generate"};
-    args.insert(args.end(), options.begin(), options.end());
-    std::vector<char*> argv;
-    for (auto& arg : args) {
-        argv.push_back(arg.data());
-    }
-    argv.push_back(nullptr);
-    CaptureStream output(std::cout);
-    CaptureStream error(std::cerr);
-    const int code = RunGenerate(static_cast<int>(args.size()), argv.data());
-    return {code, output.str(), error.str()};
+CliResult InvokeGenerate(const std::vector<std::string>& options) {
+    return InvokeCli(RunGenerate, "generate", options);
 }
 
 std::string ReadFile(const fs::path& path) {
@@ -68,30 +37,14 @@ std::string ReadFile(const fs::path& path) {
     return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
 }
 
-class RunGenerateTest : public testing::Test {
+class RunGenerateTest : public TinyF32ModelTest {
 protected:
     void SetUp() override {
-        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-        const auto* test = testing::UnitTest::GetInstance()->current_test_info();
-        const auto directory = fs::current_path() /
-            ("generate_" + std::string(test->name()) + "_" + std::to_string(stamp));
-        ASSERT_TRUE(fs::create_directory(directory));
-        directory_ = directory;
-        model_ = directory_ / "model.bin";
-        config_ = directory_ / "model.json";
-        ASSERT_NO_FATAL_FAILURE(WriteModel());
+        ASSERT_NO_FATAL_FAILURE(TinyF32ModelTest::SetUp());
         WriteVocab(directory_ / "vocab.json", 3, 4, 5);
     }
 
-    void TearDown() override {
-        if (!directory_.empty()) {
-            std::error_code error;
-            fs::remove_all(directory_, error);
-            EXPECT_FALSE(error) << error.message();
-        }
-    }
-
-    GenerateResult Generate(std::initializer_list<std::string> options) const {
+    CliResult Generate(std::initializer_list<std::string> options) const {
         std::vector<std::string> args{"--model", model_.string(), "--config", config_.string()};
         args.insert(args.end(), options.begin(), options.end());
         return InvokeGenerate(args);
@@ -116,52 +69,6 @@ protected:
         for (size_t i = 0; i < actual.size(); ++i) {
             EXPECT_NEAR(actual[i], expected[i], 1e-6f) << path << " token " << i;
         }
-    }
-
-    fs::path directory_;
-    fs::path model_;
-    fs::path config_;
-
-private:
-    void WriteModel() const {
-        std::ofstream config(config_);
-        std::ofstream weights(model_, std::ios::binary);
-        config << R"({"config":{"vocab_size":6,"dim":2,"hidden_dim":2,"n_layers":1,)"
-               << R"("n_heads":1,"n_kv_heads":1,"max_seq_len":8,)"
-               << R"("rope_theta":10000.0,"rms_norm_eps":0.00001},"tensors":[)";
-
-        size_t offset = 0;
-        const auto tensor = [&](const char* name, const char* shape,
-                                std::initializer_list<float> values) {
-            if (offset != 0) {
-                config << ',';
-            }
-            const size_t bytes = values.size() * sizeof(float);
-            config << "{\"name\":\"" << name << "\",\"shape\":" << shape
-                   << ",\"dtype\":\"float32\",\"offset\":" << offset
-                   << ",\"byte_size\":" << bytes << '}';
-            weights.write(reinterpret_cast<const char*>(values.begin()), bytes);
-            offset += bytes;
-        };
-
-        // 注意力和 FFN 的增量为零，末层归一化后可独立算出 a → b → c → a。
-        tensor("token_embedding", "[6,2]", {0, 0, 0, 1, 0, 0, 1, 0, 0, 1, -1, 0});
-        tensor("layers.0.attention_norm", "[2]", {1, 1});
-        tensor("layers.0.wq", "[2,2]", {0, 0, 0, 0});
-        tensor("layers.0.wk", "[2,2]", {0, 0, 0, 0});
-        tensor("layers.0.wv", "[2,2]", {0, 0, 0, 0});
-        tensor("layers.0.wo", "[2,2]", {0, 0, 0, 0});
-        tensor("layers.0.ffn_norm", "[2]", {1, 1});
-        tensor("layers.0.w_gate", "[2,2]", {0, 0, 0, 0});
-        tensor("layers.0.w_up", "[2,2]", {0, 0, 0, 0});
-        tensor("layers.0.w_down", "[2,2]", {0, 0, 0, 0});
-        tensor("final_norm", "[2]", {1, 1});
-        tensor("lm_head", "[6,2]", {0, 0, 0, 0, 0, 0, -1, 0, 1, 0, 0, 1});
-        config << "]}";
-        config.close();
-        weights.close();
-        ASSERT_TRUE(config) << config_;
-        ASSERT_TRUE(weights) << model_;
     }
 };
 

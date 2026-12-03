@@ -79,7 +79,7 @@ TEST(RequestContextTest, PrefillRecordsTimingAndTokenCount) {
     for (const char* detail : {"batch", "step_dump"}) {
         SCOPED_TRACE(detail);
         RequestContext request(RequestMode::Generate, BackendKind::Cpu, "model");
-        const auto begin = RequestClock::now() - std::chrono::milliseconds(2);
+        const auto begin = SteadyClock::now() - std::chrono::milliseconds(2);
         request.Prefill(begin, 3, detail);
 
         const auto summary = request.FormatRequestTraceSummary();
@@ -98,8 +98,8 @@ TEST(RequestContextTest, PrefillRecordsTimingAndTokenCount) {
 
 TEST(RequestContextTest, DecodeAccumulatesTimeAndRecordsPositions) {
     RequestContext request(RequestMode::Generate, BackendKind::Cpu, "model");
-    request.Decode(RequestClock::now() - std::chrono::milliseconds(2), 5);
-    request.Decode(RequestClock::now() - std::chrono::milliseconds(2), 6);
+    request.Decode(SteadyClock::now() - std::chrono::milliseconds(2), 5);
+    request.Decode(SteadyClock::now() - std::chrono::milliseconds(2), 6);
 
     const auto summary = request.FormatRequestTraceSummary();
     const auto events = request.FormatRequestTraceEvents();
@@ -122,12 +122,12 @@ TEST(RequestContextTest, DecodeAccumulatesTimeAndRecordsPositions) {
 
 TEST(RequestContextTest, SampleAccumulatesElapsedTime) {
     RequestContext request(RequestMode::Generate, BackendKind::Cpu, "model");
-    request.Sample(RequestClock::now() - std::chrono::milliseconds(3));
+    request.Sample(SteadyClock::now() - std::chrono::milliseconds(3));
     const double first_ms =
         std::stod(SummaryValue(request.FormatRequestTraceSummary(), "sample_ms"));
     EXPECT_GE(first_ms, 3.0);
 
-    request.Sample(RequestClock::now() - std::chrono::milliseconds(2));
+    request.Sample(SteadyClock::now() - std::chrono::milliseconds(2));
     const double total_ms =
         std::stod(SummaryValue(request.FormatRequestTraceSummary(), "sample_ms"));
     // 摘要保留三位小数。
@@ -168,12 +168,12 @@ TEST(RequestContextTest, EventsPreserveStageOrderAndOmitEmptyDetail) {
 }
 
 TEST(RequestContextTest, FinishMeasuresElapsedTimeFromConstruction) {
-    const auto begin = RequestClock::now();
+    const auto begin = SteadyClock::now();
     RequestContext request(RequestMode::Run, BackendKind::Cpu, "model");
     std::this_thread::sleep_for(std::chrono::milliseconds(2));
     request.Finish();
     const double upper_ms =
-        std::chrono::duration<double, std::milli>(RequestClock::now() - begin).count();
+        std::chrono::duration<double, std::milli>(SteadyClock::now() - begin).count();
     const auto total = SummaryValue(request.FormatRequestTraceSummary(), "total_ms");
     ASSERT_FALSE(total.empty());
     const double total_ms = std::stod(total);

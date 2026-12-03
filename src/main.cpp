@@ -17,6 +17,7 @@
 #include <vector>
 #include "backend.h"
 #include "batch.h"
+#include "chat.h"
 #include "context.h"
 #include "forward.h"
 #include "gguf_loader.h"
@@ -27,6 +28,7 @@
 #include "request_context.h"
 #include "sampler.h"
 #include "tensor.h"
+#include "terminal.h"
 #include "tokenizer.h"
 
 static void DumpLogits(const Tensor& logits, const std::string& dump_path, int step) {
@@ -314,6 +316,15 @@ static bool ParseQuantArg(const char* text, QuantMode& mode) {
     return false;
 }
 
+static size_t CommonPrefixLength(const std::vector<int>& a, const std::vector<int>& b) {
+    size_t n = std::min(a.size(), b.size());
+    size_t i = 0;
+    while (i < n && a[i] == b[i]) {
+        ++i;
+    }
+    return i;
+}
+
 static void PrintGenerateUsage(const char* prog) {
     std::cout
         << "Usage: " << prog << " generate [options]\n"
@@ -524,7 +535,7 @@ static int RunGenerate(int argc, char** argv) {
 
     RequestContext request(RequestMode::Generate, backend_config.kind, model_path);
 
-    auto stage_start = RequestClock::now();
+    auto stage_start = SteadyClock::now();
     LoadedModel lm = LoadModelAndTokenizer(model_path, config_path_set ? config_path : "", tokenizer_path);
     request.ModelLoad(stage_start, model_path);
 
@@ -555,7 +566,7 @@ static int RunGenerate(int argc, char** argv) {
     // 加载量化
     Model& model = lm.model;
     try {
-        stage_start = RequestClock::now();
+        stage_start = SteadyClock::now();
         ApplyQuantOverride(model, quant_mode);
         request.Quantize(stage_start, QuantModeToString(quant_mode));
     } catch (const std::exception& e) {
@@ -583,7 +594,7 @@ static int RunGenerate(int argc, char** argv) {
     }
     // prompt加载
     std::unique_ptr<ITokenizer>& tokenizer = lm.tokenizer;
-    stage_start = RequestClock::now();
+    stage_start = SteadyClock::now();
     std::vector<int> tokens = tokenizer->Encode(prompt);
     request.Tokenize(stage_start, tokens.size(), "prompt");
 
@@ -632,7 +643,7 @@ static int RunGenerate(int argc, char** argv) {
     try {
         Tensor logits;
         std::cout << "prefill..." << std::endl;
-        stage_start = RequestClock::now();
+        stage_start = SteadyClock::now();
         // 填充prefill
         if (!dump_logits_dir.empty()) {
             for (int i = 0; i < tokens.size(); ++i) {
@@ -653,7 +664,7 @@ static int RunGenerate(int argc, char** argv) {
 
         // 根据预期长度进行decode
         if (n_predict > 0) {
-            stage_start = RequestClock::now();
+            stage_start = SteadyClock::now();
             int next_token = sampler.Sample(logits, sampling_params); 
             request.Sample(stage_start);
             tokens.push_back(next_token);
@@ -662,7 +673,7 @@ static int RunGenerate(int argc, char** argv) {
             for (int i = 1; i < n_predict; ++i) {
                 const size_t pos = tokens.size() - 1;
                 Batch decode_batch(tokens.back(), pos);
-                stage_start = RequestClock::now();
+                stage_start = SteadyClock::now();
                 logits = ForwardBatch(ctx, model, decode_batch);
                 request.Decode(stage_start, pos);
                 ++ctx.decode_len;
@@ -673,7 +684,7 @@ static int RunGenerate(int argc, char** argv) {
                 }
 
                 // 采样生成,插入队尾
-                stage_start = RequestClock::now();
+                stage_start = SteadyClock::now();
                 int next_token = sampler.Sample(logits, sampling_params);
                 request.Sample(stage_start);
                 tokens.push_back(next_token);
@@ -721,7 +732,7 @@ static int RunGenerate(int argc, char** argv) {
     std::cout << "]\n";
 
     std::string generated_text = tokenizer->Decode(generated);
-    std::cout << "generated text: \"" << generated_text << "\"\n";
+    std::cout << "generated text: \"" << generated_text << "\"\n\n";
     if (backend_config.kind == BackendKind::Cuda) {
         std::cout << "\n";
         PrintCudaRuntimeSummary(model);
@@ -731,9 +742,323 @@ static int RunGenerate(int argc, char** argv) {
     return 0;
 }
 
+static void PrintRunUsage(const char* prog) {
+  std::cout
+      << "Usage: " << prog << " run <model-path|dir> [options]\n"
+      << "Options:\n"
+      << "  --temperature <T>  Sampling temperature (default: 0.0 = greedy)\n"
+      << "  --top-k <k>        Top-k sampling (default: 0 = disabled)\n"
+      << "  --seed <S>         Random seed (default: 0 = random)\n"
+      << "  -n, --n-predict <n> Maximum response tokens per turn (default: "
+         "64)\n"
+      << "  --tokenizer <path> Path to vocab.json tokenizer file\n"
+      << "  --backend cpu|cuda Execution backend (default: cpu; cuda requires "
+         "-DMINI_LLAMA_CUDA=ON)\n"
+      << "  --device <n>       CUDA device id for --backend cuda (default: 0)\n"
+      << "  -h, --help         Show this help\n";
+}
+
+
+static int RunChat(int argc, char** argv){
+    if (argc >= 3 && (std::strcmp(argv[2], "-h") == 0 || std::strcmp(argv[2], "--help") == 0)) {
+        PrintRunUsage(argv[0]);
+        return 0;
+    }
+
+    if (argc < 3) {
+        std::cerr << "Missing model directory.\n";
+        PrintRunUsage(argv[0]);
+        return 1;
+    }
+
+    std::string model_dir = argv[2];
+    float temperature = 0.0f;
+    int top_k = 0;
+    unsigned int seed = 0;
+    int max_response_tokens = 64;
+    std::string tokenizer_path;
+    BackendConfig backend_config;
+
+
+    // 参数解析
+    for (int i = 3; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--temperature") == 0 && i + 1 < argc) {
+            if (!ParseFloatArg(argv[++i], temperature)) {
+                std::cerr << "Invalid --temperature value. Expected a non-negative float.\n";
+                return 1;
+            }
+        } else if (std::strcmp(argv[i], "--top-k") == 0 && i + 1 < argc) {
+            if (!ParseIntArg(argv[++i], top_k)) {
+                std::cerr << "Invalid --top-k value. Expected a non-negative integer.\n";
+                return 1;
+            }
+        } else if (std::strcmp(argv[i], "--seed") == 0 && i + 1 < argc) {
+            if (!ParseUintArg(argv[++i], seed)) {
+                std::cerr << "Invalid --seed value. Expected a non-negative integer.\n";
+                return 1;
+            }
+        } else if ((std::strcmp(argv[i], "-n") == 0 || std::strcmp(argv[i], "--n-predict") == 0) && i + 1 < argc) {
+            if (!ParseIntArg(argv[++i], max_response_tokens) || max_response_tokens <= 0) {
+                std::cerr << "Invalid --n-predict value. Expected a positive integer.\n";
+                return 1;
+            }
+        } else if (std::strcmp(argv[i], "--tokenizer") == 0 && i + 1 < argc) {
+            tokenizer_path = argv[++i];
+        } else if (std::strcmp(argv[i], "--backend") == 0 && i + 1 < argc) {
+            if (!ParseBackendArg(argv[++i], backend_config)) {
+                std::cerr << "Invalid --backend value. Supported values: cpu, cuda.\n";
+                return 1;
+            }
+        } else if (std::strcmp(argv[i], "--device") == 0 && i + 1 < argc) {
+            if (!ParseDeviceArg(argv[++i], backend_config)) {
+                std::cerr << "Invalid --device value. Expected a non-negative integer.\n";
+                return 1;
+            }
+        } else if (std::strcmp(argv[i], "-h") == 0 || std::strcmp(argv[i], "--help") == 0) {
+            PrintRunUsage(argv[0]);
+            return 0;
+        } else {
+            std::cerr << "Unknown argument: " << argv[i] << "\n";
+            PrintRunUsage(argv[0]);
+            return 1;
+        }
+    }
+
+    if (!CheckBackendOrPrint(backend_config)) {
+        return 1;
+    }
+    // 加载模型
+    LoadedModel lm = LoadModelAndTokenizer(model_dir, "", tokenizer_path);
+    if (!lm.model.loaded) {
+        std::cerr << "Failed to load model: " << lm.model.load_error << "\n";
+        return 1;
+    }
+    if (!lm.tokenizer) {
+        std::cerr << "Failed to load tokenizer.\n";
+        return 1;
+    }
+    if (lm.model.config.vocab_size < lm.tokenizer->vocab_size()) {
+        std::cerr << "Model vocab_size must be at least " << lm.tokenizer->vocab_size() << " for the tokenizer.\n";
+        return 1;
+    }
+
+    Model& model = lm.model;
+    if (!PrepareCudaWeightsOrPrint(model, backend_config)) {
+        return 1;
+    }
+    std::unique_ptr<ITokenizer>& tokenizer = lm.tokenizer;
+
+    PromptBuilder builder;
+    if (!lm.chat_template.empty()) {
+        builder.SetChatTemplate(lm.chat_template);
+    }
+
+    ChatSession session;
+    session.sampling_params = SamplingParams(temperature, top_k, seed);
+    // 系统提示词
+    if (lm.chat_template.empty()) {
+        session.AddMessage(ChatRole::system, "You are a helpful assistant.");
+    }
+    TerminalPrintMessage("mini-llama.cpp chat");
+    TerminalPrintMessage("backend: " + BackendKindName(backend_config.kind));
+
+    if (backend_config.kind == BackendKind::Cuda){
+        // 未实现
+    }
+
+    TerminalPrintMessage(BackendExecutionNote(backend_config));
+    TerminalPrintMessage("Type /help for commands, /exit to quit.\n");
+
+    if (lm.chat_template.empty() && model.config.max_seq_len <= 256) {
+        TerminalPrintMessage(
+            "Tiny teaching model: random weights, small context window, smoke-test "
+            "output.");
+        TerminalPrintMessage("Real chat demo: ./build/mini-llama run models/chat -n 8\n");
+    }
+
+    Context ctx(model);
+    // 主循环
+    while (true) {
+        TerminalPrintUserPrompt();
+        std::string input = TerminalReadLine();
+        if (input.empty() && std::cin.eof()) {
+            break;
+        }
+
+        // 处理聊天命令
+        if (input == "/help") {
+            TerminalPrintHelp();
+            continue;
+        }
+        if (input == "/exit") {
+            break;
+        }
+        if (input == "/clear") {
+            session.Clear();
+            ctx = Context(model);
+            if (lm.chat_template.empty()) {
+                session.AddMessage(ChatRole::system, "You are a helpful assistant.");
+            }
+            TerminalPrintMessage("Chat history cleared.\n");
+            continue;
+        }
+        if (input == "/stats") {
+            TerminalPrintStats(session);
+            continue;
+        }
+        if (input == "/params") {
+            TerminalPrintParams(session.sampling_params);
+            continue;
+        }
+        if (!input.empty() && input[0] == '/') {
+            TerminalPrintMessage("Unknown command: " + input + "\n");
+            continue;
+        }
+        if (input.empty()) {
+            continue;
+        }
+
+        RequestContext request(RequestMode::Run, backend_config.kind, model_dir);
+
+        std::vector<ChatMessage> candidate_messages = session.messages;
+        candidate_messages.push_back({ChatRole::user, input});
+
+        auto stage_start = SteadyClock::now();
+        std::string prompt_text = builder.Build(candidate_messages);
+        request.BuildPrompt(stage_start, prompt_text);
+
+        stage_start = SteadyClock::now();
+        std::vector<int> tokens = tokenizer->Encode(prompt_text);
+
+        request.Tokenize(stage_start, tokens.size(), "prompt");
+
+        if (tokens.size() >= static_cast<size_t>(model.config.max_seq_len)) {
+            request.SetError("prompt uses " + std::to_string(tokens.size()) + " tokens, context window is " +
+                             std::to_string(model.config.max_seq_len) + ". Use /clear or a shorter prompt.");
+            request.Finish();
+            PrintRequestTrace(request);
+            TerminalPrintMessage("Error: " + request.error() + "\n");
+            continue;
+        }
+
+        // 如果容量大于每轮容量, 则输出每轮的轮数
+        int max_response = model.config.max_seq_len - static_cast<int>(tokens.size());
+        if (max_response > max_response_tokens) {
+            max_response = max_response_tokens;
+        }
+
+        session.messages = candidate_messages;
+        Sampler sampler(session.sampling_params);
+        Tensor logits;
+
+        const auto start = SteadyClock::now();
+
+        size_t cached_prefix_len = session.LongestCachedPrefix(tokens);
+        size_t context_prefix_len = CommonPrefixLength(ctx.token_history, tokens);
+        size_t prefix_len = std::min(cached_prefix_len, context_prefix_len);
+
+
+        // 没太理解
+        if (prefix_len >= tokens.size()) {
+            ctx = Context(model);
+            prefix_len = 0;
+        } else if (prefix_len == 0) {
+            ctx = Context(model);
+        } else if (prefix_len < ctx.token_history.size()) {
+            ctx.token_history.resize(prefix_len);
+            ctx.pos = static_cast<int>(prefix_len - 1);
+        }
+        // 构建新的token序列
+        std::vector<int> new_prompt_tokens(tokens.begin() + static_cast<std::ptrdiff_t>(prefix_len), tokens.end());
+        session.SetTokenHistory(tokens);
+
+        // 仅预填充 KV 缓存中缺少的上下文后缀。
+        {
+            Batch prefill(new_prompt_tokens, static_cast<int>(prefix_len));
+            stage_start = SteadyClock::now();
+            logits = ForwardBatch(ctx, model, prefill);
+            request.Prefill(stage_start, new_prompt_tokens.size(), "radix_hit=" + std::to_string(cached_prefix_len) +
+              ", prefix_reuse=" + std::to_string(prefix_len));
+            ctx.prefill_len += static_cast<int>(new_prompt_tokens.size());
+        }
+
+        std::vector<int> generated_ids;
+        std::string streamed_reply;
+        int generated_count = 0;
+
+        TerminalPrintAssistantPrefix();
+
+        try {
+            for (int i = 0; i < max_response; ++i) {
+                stage_start = SteadyClock::now();
+                int next_token = sampler.Sample(logits, session.sampling_params);
+                request.Sample(stage_start);
+                tokens.push_back(next_token);
+                session.AppendToken(next_token);
+                ++generated_count;
+                // 输出
+                if (next_token != tokenizer->eos_id()) {
+                    generated_ids.push_back(next_token);
+                    std::string current_reply = tokenizer->Decode(generated_ids);
+                    if (current_reply.size() > streamed_reply.size()) {
+                        TerminalPrintTokenText(current_reply.substr(streamed_reply.size()));
+                        TerminalFlush();
+                        streamed_reply = current_reply;
+                    }
+                }
+
+                Batch decode_batch = Batch(next_token, static_cast<int>(tokens.size() - 1));
+                stage_start = SteadyClock::now();
+                logits = ForwardBatch(ctx, model, decode_batch);
+                request.Decode(stage_start, tokens.size() - 1);
+                ++ctx.decode_len;
+                ++request.decode_tokens_;
+                if (next_token == tokenizer->eos_id()) {
+                    break;
+                }
+            }
+        } catch (const std::exception& e) {
+            TerminalNewLine();
+            request.SetError("Inference error: " + std::string(e.what()));
+            request.Finish();
+            PrintRequestTrace(request);
+            TerminalPrintMessage(request.error() + "\n");
+            continue;
+        }
+        // Decode and output
+        std::string assistant_reply = tokenizer->Decode(generated_ids);
+        if (assistant_reply.size() > streamed_reply.size()) {
+            TerminalPrintTokenText(assistant_reply.substr(streamed_reply.size()));
+        }
+        TerminalNewLine();
+        TerminalNewLine();
+
+        const double elapsed_ms = ElapsedMS(start);
+
+        session.AddMessage(ChatRole::assistant, assistant_reply);
+        session.RecordTurn(static_cast<int>(new_prompt_tokens.size()), generated_count, elapsed_ms);
+        request.generated_tokens_ = generated_count;
+        request.RecordEvent(TraceEventType::sample, request.sample_ms_, request.generated_tokens_,
+                            "generated_tokens");
+        session.RecordPrefix(session.token_history);
+        request.Finish();
+        PrintRequestTrace(request);
+    }
+
+    TerminalPrintMessage("Goodbye.\n");
+    return 0;
+}
+
+#ifndef MINI_LLAMA_NO_MAIN
 int main(int argc, char** argv) {
     if (argc < 2) {
         return 1;
     }
-    RunGenerate(argc, argv);
+    std::string command = argv[1];
+    if (command == "generate") {
+        return RunGenerate(argc, argv);
+    } else if (command == "run") {
+        return RunChat(argc, argv);
+    }
 }
+#endif

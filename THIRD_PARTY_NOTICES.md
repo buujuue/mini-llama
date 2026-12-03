@@ -33,6 +33,8 @@ F16 转换与 Q8_0/Q4_0/Q4_1 解码公式适配自 `src/quant.cc`，加载后使
 `test/test_generate.cpp` 的生成测试场景适配自课程的 `scripts/test_mvp.py`、
 `scripts/test_golden.py`、`scripts/test_backend_cli.py`、`scripts/test_threaded_cli.py`
 和 `scripts/test_quant_cli.py`，并使用本项目的自建 F32 模型夹具。
+`test/test_run_chat.cpp` 的显式词表和退出场景适配自 `scripts/test_mvp.py` 的
+`test_run_accepts_tokenizer_arg`。
 
 MIT License
 

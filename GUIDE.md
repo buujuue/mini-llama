@@ -31,7 +31,7 @@ mini_llama/
 │   ├── batch.h                     # Batch：单 token/序列批次构造、GetToken/GetPos 按下标查询 token 与位置
 │   ├── chat.h                      # ChatRole、ChatMessage 与只读角色名转换；ChatSession 会话状态接口
 │   ├── prompt_builder.h            # PromptBuilder：纯文本、内置 Qwen2、简化 Jinja 及 GGUF 模板读取接口
-│   ├── terminal.h                  # Terminal：提示符、逐行输入、token 输出、帮助、统计与参数展示接口
+│   ├── terminal.h                  # 带 Terminal 前缀的终端函数，提供提示符、逐行输入、token 输出、帮助、统计与参数展示
 │   ├── context.h                   # Context：绑定模型，按配置初始化独立 KV cache 与请求状态
 │   ├── forward.h                   # 仅公开 ForwardBatch 批次前向接口，单 token 使用 Batch 构造
 │   ├── sampler.h                   # Candidate、SamplingParams 与 Sampler：仅公开 Sample 采样入口，Top-k 等辅助函数为私有
@@ -41,6 +41,7 @@ mini_llama/
 │   ├── tokenizer.h                 # ITokenizer、ASCII/JSON/BPE tokenizer 与创建接口
 │   └── gguf_tokenizer.h            # 从 GGUF 元数据直接加载字节级 BPE 的 GgufTokenizer 与工厂
 ├── src/                           # 自己实现的源文件
+│   ├── main.cpp                    # RunGenerate 与 RunChat 内部入口，由对应测试目标直接调用
 │   ├── tensor.cpp                  # Tensor 实现与形状、索引检查
 │   ├── backend.cpp                 # CPU 后端解析/校验与执行说明；CUDA 查询接口抛出未实现异常
 │   ├── ops.cpp                     # Matmul/Linear Naive 实现，以及 RmsNorm、Softmax、SwiGlu、Rope
@@ -70,14 +71,14 @@ mini_llama/
 │       ├── special_tokens.json     # BOS/EOS/UNK/PAD ID，缺省为 -1
 │       └── chat_template.txt      # GGUF 中存在时导出的原始模板
 ├── test/                          # GoogleTest 单元测试与 Python 脚本测试
-│   ├── CMakeLists.txt              # 下载 GoogleTest、构建二十个测试程序、注册 CTest 并部署 MinGW 运行库
+│   ├── CMakeLists.txt              # 下载 GoogleTest、构建二十一个测试程序、注册 CTest 并部署 MinGW 运行库
 │   ├── test_tensor.cpp             # Tensor 访问、AssertShape、Reshape 移植与边界测试
 │   ├── test_ops.cpp                # 六个已实现基础算子的数值、形状与边界验收，CTest 标签 ops
 │   ├── test_backend.cpp            # 后端名称解析、CPU 校验、执行说明及 CUDA 接口抛错测试，CTest 标签 backend
 │   ├── test_sampler.cpp            # Sample 分派、Top-k 范围、并列、种子、温度权重与输入边界的 21 项测试，CTest 标签 sampler
 │   ├── test_chat.cpp               # ChatMessage/ChatSession 的 7 项移植测试及 5 项补充测试，CTest 标签 chat
 │   ├── test_prompt_builder.cpp     # 纯文本/Qwen2、Jinja 渲染及边界、GGUF v2/v3 模板加载/架构回退、会话与分词器衔接测试，CTest 标签 prompt_builder
-│   ├── test_terminal.cpp           # Terminal 的 7 项移植测试及 7 项补充测试，覆盖输出、刷新、逐行输入与 EOF，CTest 标签 terminal
+│   ├── test_terminal.cpp           # 终端函数的 7 项移植测试及 7 项补充测试，覆盖输出、刷新、逐行输入与 EOF，CTest 标签 terminal
 │   ├── test_tokenizer.cpp          # ASCII/JSON/BPE 与工厂测试，自建词表，CTest 标签 tokenizer
 │   ├── test_export_gguf_tokenizer.py # 自建 GGUF 验证 Python 导出 CLI、UTF-8/转义、顺序与无效输入；独立运行
 │   ├── test_loader.cpp             # 自建两层 GQA 描述和权重，覆盖元信息、全局/逐层赋值、乱序偏移及加载失败返回与日志，CTest 标签 loader
@@ -91,7 +92,9 @@ mini_llama/
 │   ├── test_batch.cpp              # 批次构造与下标查询的 4 项移植测试及 3 项补充测试，CTest 标签 batch
 │   ├── test_context.cpp            # Context 初始化与请求隔离的 2 项补充测试，CTest 标签 context
 │   ├── test_forward.cpp            # 24 项批次入口校验、CPU 前向、GQA 与 RoPE 测试；覆盖位置溢出与失败前状态保护，CTest 标签 forward
+│   ├── cli_fixture.h               # RunGenerate 与 RunChat 共用的微型 F32 模型和标准流重定向
 │   ├── test_generate.cpp           # RunGenerate 的参数、生成、错误跟踪、逐步 logits 和线程参数测试，CTest 标签 generate
+│   ├── test_run_chat.cpp           # RunChat 启动退出、命令、前缀复用、容量限制与 EOS 测试，CTest 标签 run_chat
 │   └── test_request_context.cpp    # 请求 trace 的 3 项适配移植测试及 4 项补充测试，CTest 标签 request_context
 ├── docs/                          # Git 忽略：本地文档
 │   ├── llama-inference-reading.md  # Llama 推理架构资料：中文优先、课程模块对应与阅读顺序
@@ -122,6 +125,7 @@ mini_llama/
 │   │   ├── test/context_tests.exe  # Context 初始化与请求隔离测试程序
 │   │   ├── test/forward_tests.exe  # 前向输入检查与 CPU 前向测试程序
 │   │   ├── test/generate_tests.exe # 单次生成入口测试程序
+│   │   ├── test/run_chat_tests.exe  # 交互聊天入口测试程序
 │   │   ├── test/request_context_tests.exe # 请求 trace 测试程序
 │   │   ├── test/*.dll             # 与构建编译器配套的 MinGW 运行库，避免 PATH 中旧版本冲突
 │   │   ├── ctest-run.log          # 最新全量测试输出

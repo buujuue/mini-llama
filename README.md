@@ -15,7 +15,7 @@ mini_llama 是一个面向 Llama 大语言模型推理的 C++17 学习与实践�
 - **采样器**：`Sampler::Sample` 根据 `SamplingParams` 选择贪心、全词表温度或 Top-k 采样，支持固定种子复现，并校验 logits 与参数。
 - **会话状态**：`ChatSession` 管理消息、token 历史、前缀缓存和累计统计；`ChatMessage` 使用 `ChatRole` 枚举保存角色。
 - **提示词构建**：`PromptBuilder` 将消息历史构造成纯文本、内置 Qwen2 或课程简化 Jinja 模板文本，角色名适配 `ChatRole`；`LoadChatTemplateFromGguf` 读取 GGUF 模板并提供 Qwen2 架构回退。
-- **终端交互**：`Terminal` 提供提示符、逐行输入、流式 token 输出，以及帮助、会话统计和采样参数展示。
+- **终端交互**使用带 `Terminal` 前缀的函数打印提示符、逐行读取输入、流式输出 token，以及展示帮助、会话统计和采样参数。
 - **后端配置**：`BackendConfig`、`ParseBackendKind`、`CheckBackend` 与 `BackendExecutionNote` 提供 CPU/CUDA 名称解析和配置校验；当前仅实现 CPU，CUDA 查询与执行说明抛出异常。
 - **GGUF 模型加载**使用 `LoadGgufModel` 读取 GGUF v3 的 F32、F16、Q8_0、Q4_0、Q4_1 权重，统一转换为 F32 `Tensor`，支持 GQA、可选注意力偏置及输出权重回退。
 - **单元测试**：使用 GoogleTest 和 CTest 验证张量访问、算子数值结果、形状约束、分词器、KV cache、前缀树、批次构造、上下文初始化与请求跟踪；分词器测试自行生成小词表，无需下载模型。
@@ -66,7 +66,7 @@ Linux / WSL 将构建目录改为 `build/linux`。`RequestContext` 的各阶段�
 
 采样器测试使用 `ctest --test-dir build/linux -L sampler --output-on-failure`。`temperature < 1e-6` 或 `top_k=1` 时贪心，`top_k=0` 时禁用 Top-k，`top_k>1` 时仅从前 k 个候选项中按温度采样。`seed` 仅在构造 `Sampler` 时使用，0 表示使用随机设备；温度采样会推进实例的随机状态，贪心采样不消耗随机数。
 
-会话测试使用 `ctest --test-dir build/linux -L chat --output-on-failure`，包含 7 项课程移植测试和 5 项补充测试。`AddMessage` 直接接受 `ChatRole` 枚举；`Clear` 清空消息、token 历史、前缀缓存和累计统计，保留采样参数。Windows 使用 `build/windows -C Debug`。
+会话测试使用 `ctest --test-dir build/linux -L '^chat$' --output-on-failure`，包含 7 项课程移植测试和 5 项补充测试。`AddMessage` 直接接受 `ChatRole` 枚举；`Clear` 清空消息、token 历史、前缀缓存和累计统计，保留采样参数。Windows 使用 `build/windows -C Debug`。
 
 提示词测试使用 `ctest --test-dir build/linux -L prompt_builder --output-on-failure`。默认按 `System: / User: / Assistant: ` 格式输出历史，并追加 `Assistant:`；`SetChatTemplate("qwen2")` 使用 ChatML 格式，在历史中没有 system 消息时注入默认系统提示。`Build(session.messages)` 返回供 tokenizer 编码的字符串，不修改会话状态。
 
@@ -74,7 +74,7 @@ Linux / WSL 将构建目录改为 `build/linux`。`RequestContext` 的各阶段�
 
 `LoadChatTemplateFromGguf(path)` 从小端 GGUF v2/v3 读取原始 `tokenizer.chat_template`，不读取张量权重。模板缺失或类型不符时，仅 `general.architecture == "qwen2"` 返回内置模板名 `"qwen2"`，其他架构返回空字符串；显式存储的空模板保持为空。文件不存在或元数据损坏时返回空字符串。将返回值传给 `SetChatTemplate` 即可，返回空字符串时使用纯文本模式。测试使用自建微型 GGUF，覆盖模板加载、架构回退、异常输入及分词器衔接，无需下载模型。
 
-终端测试使用 `ctest --test-dir build/linux -L terminal --output-on-failure`，包含 7 项课程移植测试和 7 项补充测试，自动重定向标准输入输出，无需人工交互。Windows 使用 `build/windows -C Debug`。`PrintUserPrompt` 和 `PrintAssistantPrefix` 输出后刷新，`PrintTokenText` 不换行、不刷新，调用方可用 `Flush` 刷新流式输出；`ReadLine` 保留行内空白，空行与 EOF 均返回空字符串，可用 `std::cin.eof()` 区分。统计中的耗时和吞吐保留两位小数，零耗时显示 `n/a`，统计和参数展示不改变 `std::cout` 的浮点格式。帮助列出 `/help`、`/clear`、`/stats`、`/params` 和 `/exit`，命令解析由调用方负责；当前尚无可运行的聊天主程序。
+终端测试使用 `ctest --test-dir build/linux -L terminal --output-on-failure`，包含 7 项课程移植测试和 7 项补充测试，自动重定向标准输入输出，无需人工交互。Windows 使用 `build/windows -C Debug`。`TerminalPrintUserPrompt` 和 `TerminalPrintAssistantPrefix` 输出后刷新，`TerminalPrintTokenText` 不换行、不刷新，调用方可用 `TerminalFlush` 刷新流式输出。`TerminalReadLine` 保留行内空白，空行与 EOF 均返回空字符串，可用 `std::cin.eof()` 区分。统计中的耗时和吞吐保留两位小数，零耗时显示 `n/a`，统计和参数展示不改变 `std::cout` 的浮点格式。帮助列出 `/help`、`/clear`、`/stats`、`/params` 和 `/exit`，命令解析由调用方负责。当前尚无可运行的聊天主程序。
 
 前向接口仅公开 `ForwardBatch`，单 token 通过 `Batch(token, pos)` 传入，`ForwardToken` 为内部函数。前向测试使用固定的内存 F32 权重，无需外部模型文件，覆盖批次入口校验、单 token 输出与 KV 写入、连续位置、批次与逐个单 token 批次计算等价、历史更新、位置溢出及非法批次在修改状态前被拒绝；尚未实现的量化测试暂不接入。单独运行前向测试：
 
@@ -83,6 +83,8 @@ ctest --test-dir build/windows -C Debug -L forward --output-on-failure
 ```
 
 单次生成测试使用 `ctest --test-dir build/windows -C Debug -L generate --output-on-failure`。Linux / WSL 使用 `build/linux` 并省略 `-C Debug`。测试使用自建 F32 小模型，覆盖生成 token、上下文上限、加载失败、请求跟踪和逐步 logits。
+
+聊天入口测试使用 `ctest --test-dir build/linux -L run_chat --output-on-failure`。Windows 使用 `build/windows -C Debug`。测试用自建 F32 小模型和脚本化输入直接调用 `RunChat`，覆盖课程示例的 `--tokenizer` 与 `/exit`，以及命令处理、多轮前缀复用、上下文上限和 EOS。
 
 2026-11-03 最新 Windows / MinGW Debug 验证：编译成功，183 项测试全部通过，包含 50 项算子测试及此前失败的 Batch、GQA 和 NeoX 测试。本轮测试适配为 7 处 `Rope` 调用显式传入 `RopeType::Normal`，未修改功能代码；完整输出位于 `build/windows/ctest-run.log`。
 

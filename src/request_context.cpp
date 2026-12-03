@@ -45,7 +45,7 @@ const char* RequestContext::ToString(TraceEventType type) {
 }
 
 void RequestContext::Start() {
-    start_time_ = RequestClock::now();
+    start_time_ = SteadyClock::now();
 }
 
 void RequestContext::Finish(){
@@ -121,37 +121,42 @@ std::vector<std::string> RequestContext::FormatRequestTraceEvents() const {
     return lines;
 }
 
-void RequestContext::ModelLoad(RequestClock::time_point begin, std::string& model_path) {
+void RequestContext::ModelLoad(SteadyClock::time_point begin, std::string& model_path) {
     model_load_ms_ = ElapsedMS(begin);
     model_path_ = model_path;
     RecordEvent(TraceEventType::model_load, model_load_ms_, 0, model_path_);
 }
 
-void RequestContext::Quantize(RequestClock::time_point begin, const std::string& detail) {
+void RequestContext::Quantize(SteadyClock::time_point begin, const std::string& detail) {
     const double elapsed_ms = ElapsedMS(begin);
     RecordEvent(TraceEventType::quantize, elapsed_ms, 0, detail);
 }
 
-void RequestContext::Tokenize(RequestClock::time_point begin, size_t prompt_tokens,
+    void RequestContext::BuildPrompt(SteadyClock::time_point begin, std::string prompt_text) {
+    const double elapsed_ms = ElapsedMS(begin);
+    RecordEvent(TraceEventType::prompt_build, elapsed_ms, 0, "");
+}
+
+void RequestContext::Tokenize(SteadyClock::time_point begin, size_t prompt_tokens,
                               const std::string& detail) {
     tokenize_ms_ = ElapsedMS(begin);
     prompt_tokens_ = prompt_tokens;
     RecordEvent(TraceEventType::tokenize, tokenize_ms_, prompt_tokens_, detail);
 }
 
-void RequestContext::Prefill(RequestClock::time_point begin, size_t prefill_tokens,
+void RequestContext::Prefill(SteadyClock::time_point begin, size_t prefill_tokens,
                              const std::string& detail) {
     prefill_ms_ = ElapsedMS(begin);
     prefill_tokens_ = prefill_tokens;
     RecordEvent(TraceEventType::prefill, prefill_ms_, prefill_tokens_, detail);
 }
 
-void RequestContext::Decode(RequestClock::time_point begin, size_t pos) {
+void RequestContext::Decode(SteadyClock::time_point begin, size_t pos) {
     const double elapsed_ms = ElapsedMS(begin);
     RecordEvent(TraceEventType::decode, elapsed_ms, 1, "pos=" + std::to_string(pos));
     decode_ms_ += elapsed_ms;
 }
 
-void RequestContext::Sample(RequestClock::time_point begin) {
+void RequestContext::Sample(SteadyClock::time_point begin) {
     sample_ms_ += ElapsedMS(begin);
 }
