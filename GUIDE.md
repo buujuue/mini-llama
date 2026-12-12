@@ -21,6 +21,8 @@ mini_llama/
 │           └── agents/openai.yaml  # 禁止自动调用的策略
 ├── include/                       # 自己实现的头文件
 │   ├── tensor.h                    # Tensor：构造、元信息/数据查询、AssertShape/Reshape、通用/1D–4D 访问和行指针
+│   ├── quant.h                     # Q8_0 量化、反量化与线性计算接口
+│   ├── quantized_tensor.h          # QuantType 枚举与 Q8_0、Q4_0 量化块布局
 │   ├── tool.h                      # 公共类型与编译期常量，当前定义 RopeType 与 BackendKind
 │   ├── backend.h                   # BackendConfig、后端名称解析/校验与执行说明；CUDA 接口仅保留签名
 │   ├── ops.h                       # 六个 F32 基础算子的接口、RoPE 辅助函数与形状约定
@@ -44,6 +46,8 @@ mini_llama/
 ├── src/                           # 自己实现的源文件
 │   ├── main.cpp                    # mini-llama 的 generate、run 和 bench 命令入口
 │   ├── tensor.cpp                  # Tensor 实现与形状、索引检查
+│   ├── quant.cpp                   # CPU Q8_0 按行分块量化、反量化及单向量和批量线性计算
+│   ├── fp16.h                      # 量化器和 GGUF 加载器共用的 FP16 转 F32 函数
 │   ├── backend.cpp                 # CPU 后端解析/校验与执行说明；CUDA 查询接口抛出未实现异常
 │   ├── ops.cpp                     # Matmul/Linear Naive 实现，以及 RmsNorm、Softmax、SwiGlu、Rope
 │   ├── forward.cpp                 # 批次输入检查、CPU 注意力与 SwiGlu/FFN 前向；ForwardToken 为内部函数
@@ -88,7 +92,7 @@ mini_llama/
 │   ├── test_gguf.cpp              # 15 项移植测试及元数据、数组、存储大小、溢出、信息打印、类型化读取和 8 项原始张量读取补充测试，CTest 标签 gguf
 │   ├── test_gguf_tokenizer.cpp    # 20 项独立夹具测试及 2 项可选本地模型/BPE 对比，CTest 标签 gguf_tokenizer
 │   ├── test_gguf_loader.cpp       # 名称映射、五种格式完整模型加载、GQA/偏置、输出权重回退、异常返回及 ForwardBatch 测试，CTest 标签 gguf_loader
-│   ├── test_gguf_shapes.cpp       # 独立测试目标，直接包含加载器实现，验证形状映射、F16 特殊值、量化块数值/布局、边界和权重形状，CTest 标签 gguf_loader
+│   ├── test_gguf_shapes.cpp       # 独立测试目标，覆盖 GGUF 形状映射、F16 特殊值、量化块解码/布局及 Q8_0 量化、反量化和线性计算，CTest 标签 gguf_loader
 │   ├── test_kv_cache.cpp           # 移植课程 KV cache 的 6 项测试，CTest 标签 kv_cache
 │   ├── test_radix_tree.cpp         # RadixTree 的 8 项移植测试及 7 项补充测试，CTest 标签 radix_tree
 │   ├── test_batch.cpp              # 批次构造与下标查询的 4 项移植测试及 3 项补充测试，CTest 标签 batch
@@ -101,6 +105,7 @@ mini_llama/
 │   └── test_request_context.cpp    # 请求 trace 的 3 项适配移植测试及 4 项补充测试，CTest 标签 request_context
 ├── docs/                          # Git 忽略：本地文档
 │   ├── llama-inference-reading.md  # Llama 推理架构资料：中文优先、课程模块对应与阅读顺序
+│   ├── q4-0-layout.html           # Q4_0 交互图解：18 字节布局、半字节解码、SIMD 取数与矩阵寻址
 │   ├── agents/                    # 工程技能使用的本地约定
 │   └── source/
 ├── references/                    # Git 忽略：上游参考源码

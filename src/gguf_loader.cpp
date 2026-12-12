@@ -3,6 +3,7 @@
 // GGUF 加载适配自 mini-llama-cpp/src/gguf_loader.cc，解码公式适配自 src/quant.cc。
 
 #include "gguf_loader.h"
+#include "fp16.h"
 #include "gguf.h"
 #include "model.h"
 #include "tensor.h"
@@ -179,29 +180,8 @@ static std::vector<size_t> MapShape(const std::vector<uint64_t>& gguf_shape) {
 }
 
 static float ReadFp16(const uint8_t* bytes) {
-    const uint32_t value = static_cast<uint32_t>(bytes[0]) |
-                           (static_cast<uint32_t>(bytes[1]) << 8);
-    const uint32_t sign = (value & 0x8000u) << 16;
-    const uint32_t exponent = (value >> 10) & 0x1fu;
-    uint32_t mantissa = value & 0x03ffu;
-    uint32_t bits = sign;
-    if (exponent == 0) {
-        if (mantissa != 0) {
-            uint32_t exponent32 = 113;
-            while ((mantissa & 0x0400u) == 0) {
-                mantissa <<= 1;
-                --exponent32;
-            }
-            bits |= (exponent32 << 23) | ((mantissa & 0x03ffu) << 13);
-        }
-    } else if (exponent == 31) {
-        bits |= 0x7f800000u | (mantissa << 13);
-    } else {
-        bits |= ((exponent + 112) << 23) | (mantissa << 13);
-    }
-    float result = 0.0f;
-    std::memcpy(&result, &bits, sizeof(result));
-    return result;
+    const uint16_t value = static_cast<uint16_t>(bytes[0] | (bytes[1] << 8));
+    return fp16::ToFloat(value);
 }
 
 // 模型统一使用 F32 Tensor，加载时完成 F16 转换或量化块解码。

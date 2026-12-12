@@ -19,6 +19,9 @@ public:
     size_t GetNumDims() const noexcept { return shape_.size(); }
     size_t size() const noexcept { return data.size(); }
 
+    // 计算 shape 的元素总数；拒绝 0 维度和 size_t 溢出。
+    static size_t CheckNumel(const std::vector<size_t>& shape);
+
     // 校验维数及各轴长度，形状不匹配时抛出 std::runtime_error。
     void AssertShape(const std::vector<size_t>& expected, const char* caller) const;
     Tensor Reshape(const std::vector<size_t>& new_shape, const char* caller) const;
@@ -38,7 +41,6 @@ public:
 
 private:
     void CheckRunk(size_t expected, const std::string& caller) const;
-    static size_t CheckNumel(const std::vector<size_t>& shape);
     std::string ShapeToString() const;
     static std::string ShapeToString(const std::vector<size_t>& shape);
     void CheckAxisIndex(size_t axis, size_t index, const std::string& caller) const;

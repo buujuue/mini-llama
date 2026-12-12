@@ -4,12 +4,16 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
+
+#include "quant.h"
+#include "quantized_tensor.h"
 
 // 与 test_forward.cpp 一致，直接包含实现来测试内部形状映射、解码与校验。
 #include "../src/gguf_loader.cpp"
@@ -196,6 +200,169 @@ TEST(GgufDecodeTest, DecodesQ80SignedValuesAndMultipleBlocks) {
         EXPECT_FLOAT_EQ(tensor.data[i], values[i % values.size()] * 0.5f);
         EXPECT_FLOAT_EQ(tensor.data[32 + i], values[i % values.size()] * -2.0f);
     }
+}
+
+TEST(Q80QuantizeTest, PadsEveryRowIndependently) {
+    constexpr size_t row_size = Q80_BLOCK_SIZE + 1;
+    Tensor src({2, row_size});
+    src.data[0] = 127.0f;
+    src.data[1] = -63.5f;
+    src.data[Q80_BLOCK_SIZE] = -254.0f;
+    src.data[row_size] = 508.0f;
+    src.data[row_size + Q80_BLOCK_SIZE] = 1016.0f;
+
+    const auto blocks = QuantizeToQ80(src);
+    ASSERT_EQ(blocks.size(), 4u);
+    EXPECT_EQ(blocks[0].d, 0x3c00u);
+    EXPECT_EQ(blocks[1].d, 0x4000u);
+    EXPECT_EQ(blocks[2].d, 0x4400u);
+    EXPECT_EQ(blocks[3].d, 0x4800u);
+    EXPECT_EQ(blocks[0].qs[0], 127);
+    EXPECT_EQ(blocks[0].qs[1], -64);
+    EXPECT_EQ(blocks[1].qs[0], -127);
+    EXPECT_EQ(blocks[2].qs[0], 127);
+    EXPECT_EQ(blocks[3].qs[0], 127);
+    for (size_t i = 1; i < Q80_BLOCK_SIZE; ++i) {
+        EXPECT_EQ(blocks[1].qs[i], 0);
+        EXPECT_EQ(blocks[3].qs[i], 0);
+    }
+}
+
+TEST(Q80QuantizeTest, RoundsUsingTheStoredFp16Scale) {
+    Tensor src({3});
+    src.data = {127.0f * (1.0f + 1.0f / 2048.0f), 32.52f, -32.52f};
+
+    const auto blocks = QuantizeToQ80(src);
+    ASSERT_EQ(blocks.size(), 1u);
+    EXPECT_EQ(blocks[0].d, 0x3c01u);
+    EXPECT_EQ(blocks[0].qs[0], 127);
+    EXPECT_EQ(blocks[0].qs[1], 32);
+    EXPECT_EQ(blocks[0].qs[2], -32);
+}
+
+TEST(Q80QuantizeTest, HandlesEmptyZeroAndExtremeScales) {
+    EXPECT_TRUE(QuantizeToQ80(Tensor{}).empty());
+
+    Tensor src({6, 1});
+    src.data = {0.0f, 1.0e-8f, std::ldexp(127.0f, -24),
+                127.0f * 65519.0f, 127.0f * 65520.0f,
+                -std::numeric_limits<float>::max()};
+    const auto blocks = QuantizeToQ80(src);
+    ASSERT_EQ(blocks.size(), 6u);
+    EXPECT_EQ(blocks[0].d, 0u);
+    EXPECT_EQ(blocks[1].d, 0u);
+    EXPECT_EQ(blocks[2].d, 1u);
+    EXPECT_EQ(blocks[3].d, 0x7bffu);
+    EXPECT_EQ(blocks[4].d, 0x7c00u);
+    EXPECT_EQ(blocks[5].d, 0x7c00u);
+    EXPECT_EQ(blocks[0].qs[0], 0);
+    EXPECT_EQ(blocks[1].qs[0], 0);
+    EXPECT_EQ(blocks[2].qs[0], 127);
+    EXPECT_EQ(blocks[3].qs[0], 127);
+    EXPECT_EQ(blocks[4].qs[0], 0);
+    EXPECT_EQ(blocks[5].qs[0], 0);
+}
+
+TEST(Q80QuantizeTest, RejectsNonFiniteValuesAndWrongDataSize) {
+    Tensor src({2}, 127.0f);
+    src.data[1] = std::numeric_limits<float>::quiet_NaN();
+    EXPECT_THROW(QuantizeToQ80(src), std::invalid_argument);
+    src.data[1] = std::numeric_limits<float>::infinity();
+    EXPECT_THROW(QuantizeToQ80(src), std::invalid_argument);
+    src.data.pop_back();
+    EXPECT_THROW(QuantizeToQ80(src), std::invalid_argument);
+    src.data.clear();
+    EXPECT_THROW(QuantizeToQ80(src), std::invalid_argument);
+    src.data.resize(4);
+    EXPECT_THROW(QuantizeToQ80(src), std::invalid_argument);
+}
+
+TEST(Q80DequantizeTest, RestoresShapeAndSkipsRowPadding) {
+    constexpr size_t row_size = Q80_BLOCK_SIZE + 1;
+    std::vector<BlockQ80> blocks(4);
+    blocks[0].d = 0x3800u;
+    blocks[0].qs[Q80_BLOCK_SIZE - 1] = -128;
+    blocks[1].d = 0x4000u;
+    blocks[1].qs[0] = 3;
+    blocks[1].qs[1] = 127;
+    blocks[2].d = 0xc000u;
+    blocks[2].qs[0] = -4;
+    blocks[3].d = 0x0001u;
+    blocks[3].qs[0] = -4;
+
+    const std::vector<size_t> shape{2, 1, row_size};
+    const Tensor dst = DequantizeFromQ80(blocks, shape);
+    EXPECT_EQ(dst.GetShape(), shape);
+    std::vector<float> expected(2 * row_size);
+    expected[Q80_BLOCK_SIZE - 1] = -64.0f;
+    expected[Q80_BLOCK_SIZE] = 6.0f;
+    expected[row_size] = 8.0f;
+    expected[row_size + Q80_BLOCK_SIZE] = std::ldexp(-4.0f, -24);
+    EXPECT_EQ(dst.data, expected);
+}
+
+TEST(Q80DequantizeTest, ValidatesShapeAndBlockCount) {
+    const Tensor scalar(std::vector<size_t>{}, -63.5f);
+    const auto blocks = QuantizeToQ80(scalar);
+    const Tensor restored = DequantizeFromQ80(blocks, scalar.GetShape());
+    EXPECT_TRUE(restored.GetShape().empty());
+    EXPECT_EQ(restored.data, scalar.data);
+
+    EXPECT_THROW(DequantizeFromQ80({}, {}), std::runtime_error);
+    EXPECT_THROW(DequantizeFromQ80(blocks, {0, 1}), std::runtime_error);
+    EXPECT_THROW(DequantizeFromQ80(blocks, {2, std::numeric_limits<size_t>::max()}),
+                 std::runtime_error);
+    EXPECT_THROW(DequantizeFromQ80(blocks, {2, 1}), std::runtime_error);
+}
+
+TEST(Q80LinearTest, ComputesSingleAndBatchedDotProducts) {
+    constexpr size_t in_features = Q80_BLOCK_SIZE + 1;
+    Tensor weight({2, in_features});
+    weight.data[1] = 127.0f;
+    weight.data[Q80_BLOCK_SIZE] = -254.0f;
+    weight.data[in_features] = -508.0f;
+    weight.data[in_features + Q80_BLOCK_SIZE] = 127.0f;
+    auto blocks = QuantizeToQ80(weight);
+    ASSERT_EQ(blocks.size(), 4u);
+    blocks[1].qs[1] = 7;
+    blocks[3].qs[1] = -7;
+
+    Tensor batch({2, in_features});
+    batch.data[0] = 2.0f;
+    batch.data[1] = 3.0f;
+    batch.data[Q80_BLOCK_SIZE] = 4.0f;
+    batch.data[in_features] = 5.0f;
+    batch.data[in_features + 1] = -2.0f;
+    batch.data[in_features + Q80_BLOCK_SIZE] = 1.0f;
+    Tensor single({in_features});
+    single.data.assign(batch.data.begin(), batch.data.begin() + in_features);
+
+    const Tensor single_result = LinearQ80(single, blocks, weight.GetShape());
+    EXPECT_EQ(single_result.GetShape(), (std::vector<size_t>{2}));
+    EXPECT_EQ(single_result.data, (std::vector<float>{-635.0f, -508.0f}));
+    const Tensor batch_result = LinearQ80(batch, blocks, weight.GetShape());
+    EXPECT_EQ(batch_result.GetShape(), (std::vector<size_t>{2, 2}));
+    EXPECT_EQ(batch_result.data, (std::vector<float>{-635.0f, -508.0f, -508.0f, -2413.0f}));
+}
+
+TEST(Q80LinearTest, RejectsInvalidShapesAndStorage) {
+    Tensor x({2});
+    const std::vector<BlockQ80> blocks(1);
+    EXPECT_THROW(LinearQ80(x, blocks, {2}), std::runtime_error);
+    EXPECT_THROW(LinearQ80(Tensor({1, 1, 2}), blocks, {1, 2}), std::runtime_error);
+    EXPECT_THROW(LinearQ80(x, blocks, {1, 3}), std::runtime_error);
+    EXPECT_THROW(LinearQ80(x, blocks, {0, 2}), std::runtime_error);
+    EXPECT_THROW(LinearQ80(x, blocks, {std::numeric_limits<size_t>::max(), 2}),
+                 std::runtime_error);
+    EXPECT_THROW(LinearQ80(x, {}, {1, 2}), std::runtime_error);
+    x.data.pop_back();
+    EXPECT_THROW(LinearQ80(x, blocks, {1, 2}), std::runtime_error);
+}
+
+TEST(GgufDecodeTest, Q40BlockLayoutMatchesGguf) {
+    EXPECT_EQ(Q40_BLOCK_SIZE, 32);
+    EXPECT_EQ(sizeof(BlockQ40), 18u);
+    EXPECT_EQ(offsetof(BlockQ40, qs), 2u);
 }
 
 TEST(GgufDecodeTest, DecodesQ40NibbleOrderAndSignedScales) {
