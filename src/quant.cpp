@@ -16,6 +16,8 @@
 namespace {
 
 constexpr float kMaxQ80Value = 127.0f;
+constexpr float kMaxQ40Value = 7.0f;  // q=15 -> 15-8=7
+constexpr int kQ40ZeroPoint = 8;
 
 std::size_t Q80BlocksPerRow(std::size_t row_size) {
     return (row_size - 1) / Q80_BLOCK_SIZE + 1;
@@ -197,4 +199,61 @@ Tensor LinearQ80(const Tensor& x, const std::vector<BlockQ80>& weight,
         }
     }
     return result;
+}
+
+std::vector<BlockQ40> QuantizeToQ40(const Tensor& src) {
+    const auto& shape = src.GetShape();
+    if (shape.empty() && src.data.empty()) {
+        return {};
+    }
+
+    const std::size_t total = Tensor::CheckNumel(shape);
+    if (src.size() != total) {
+        throw std::invalid_argument("QuantizeToQ40: tensor data size does not match shape");
+    }
+    const std::size_t row_size = shape.empty() ? total : shape.back();
+    const std::size_t row_blocks = (row_size - 1) / Q40_BLOCK_SIZE + 1;
+
+    std::vector<BlockQ40> blocks;
+    blocks.reserve(total / row_size * row_blocks);
+
+    for (std::size_t row_offset = 0; row_offset < total; row_offset += row_size) {
+        for (std::size_t row_block = 0; row_block < row_blocks; ++row_block) {
+            const std::size_t block_offset = row_block * Q40_BLOCK_SIZE;
+            const std::size_t block_len = std::min<std::size_t>(
+                Q40_BLOCK_SIZE, row_size - block_offset);
+            const float* values = src.data.data() + row_offset + block_offset;
+
+            float max_abs = 0.0f;
+            for (std::size_t i = 0; i < block_len; ++i) {
+                if (!std::isfinite(values[i])) {
+                    throw std::invalid_argument("QuantizeToQ40: expected finite tensor values");
+                }
+                max_abs = std::max(max_abs, std::abs(values[i]));
+            }
+
+            BlockQ40 block{};
+            if (max_abs > 0.0f) {
+                block.d = FloatToFp16(max_abs / kMaxQ40Value);
+                const float scale = fp16::ToFloat(block.d);
+                const float inverse_scale = scale == 0.0f ? 0.0f : 1.0f / scale;
+                constexpr std::size_t half = Q40_BLOCK_SIZE / 2;
+                for (std::size_t j = 0; j < half; ++j) {
+                    // 不足一个块的尾部按 0 量化，对应零点 8。
+                    const float x0 = j < block_len ? values[j] * inverse_scale : 0.0f;
+                    const float x1 =
+                        j + half < block_len ? values[j + half] * inverse_scale : 0.0f;
+                    const auto q0 = static_cast<std::uint8_t>(
+                        std::clamp(std::round(x0 + kQ40ZeroPoint), 0.0f, 15.0f));
+                    const auto q1 = static_cast<std::uint8_t>(
+                        std::clamp(std::round(x1 + kQ40ZeroPoint), 0.0f, 15.0f));
+                    block.qs[j] = static_cast<std::uint8_t>(q0 | (q1 << 4));
+                }
+            }
+
+            blocks.push_back(block);
+        }
+    }
+
+    return blocks;
 }

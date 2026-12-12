@@ -359,6 +359,109 @@ TEST(Q80LinearTest, RejectsInvalidShapesAndStorage) {
     EXPECT_THROW(LinearQ80(x, blocks, {1, 2}), std::runtime_error);
 }
 
+TEST(Q40QuantizeTest, PacksNibblesAndScalesPerRow) {
+    constexpr size_t row_size = Q40_BLOCK_SIZE + 1;
+    Tensor src({2, row_size});
+    src.data[0] = 3.5f;                       // d=0.5, q=15
+    src.data[Q40_BLOCK_SIZE / 2] = -3.5f;     // 高半字节 q=1
+    src.data[Q40_BLOCK_SIZE] = 14.0f;         // 行尾块 d=2, q=15
+    src.data[row_size] = -28.0f;              // d=4, q=1
+    src.data[row_size + Q40_BLOCK_SIZE / 2] = 0.0f;  // 高半字节为零点 8
+    src.data[row_size + Q40_BLOCK_SIZE] = 56.0f;
+
+    const auto blocks = QuantizeToQ40(src);
+    ASSERT_EQ(blocks.size(), 4u);
+    EXPECT_EQ(blocks[0].d, 0x3800u);
+    EXPECT_EQ(blocks[0].qs[0], 0x1fu);
+    EXPECT_EQ(blocks[1].d, 0x4000u);
+    EXPECT_EQ(blocks[1].qs[0], 0x8fu);
+    EXPECT_EQ(blocks[2].d, 0x4400u);
+    EXPECT_EQ(blocks[2].qs[0], 0x81u);
+    EXPECT_EQ(blocks[3].d, 0x4800u);
+    EXPECT_EQ(blocks[3].qs[0], 0x8fu);
+    for (size_t j = 1; j < Q40_BLOCK_SIZE / 2; ++j) {
+        EXPECT_EQ(blocks[0].qs[j], 0x88u);
+        EXPECT_EQ(blocks[1].qs[j], 0x88u);
+        EXPECT_EQ(blocks[2].qs[j], 0x88u);
+        EXPECT_EQ(blocks[3].qs[j], 0x88u);
+    }
+}
+
+TEST(Q40QuantizeTest, RoundsUsingTheStoredFp16Scale) {
+    Tensor src({Q40_BLOCK_SIZE});
+    src.data[0] = 7.0042f;                       // 真值 d=1.0006，舍入到 FP16 1+1/1024
+    src.data[Q40_BLOCK_SIZE / 2] = 0.50048828125f;      // 按存储 d 得到 q=9
+    src.data[Q40_BLOCK_SIZE / 2 + 1] = -0.6005859375f;  // 按存储 d 得到 q=7
+
+    const auto blocks = QuantizeToQ40(src);
+    ASSERT_EQ(blocks.size(), 1u);
+    EXPECT_EQ(blocks[0].d, 0x3c01u);
+    EXPECT_EQ(blocks[0].qs[0], 0x9fu);  // 低半字节 q=15，高半字节 q=9
+    EXPECT_EQ(blocks[0].qs[1], 0x78u);  // q=8 | q=7<<4
+}
+
+TEST(Q40QuantizeTest, HandlesEmptyZeroAndExtremeScales) {
+    EXPECT_TRUE(QuantizeToQ40(Tensor{}).empty());
+
+    Tensor src({6, 1});
+    src.data = {0.0f, 1.0e-8f, std::ldexp(7.0f, -24),
+                7.0f * 65519.0f, 7.0f * 65520.0f,
+                -std::numeric_limits<float>::max()};
+    const auto blocks = QuantizeToQ40(src);
+    ASSERT_EQ(blocks.size(), 6u);
+    EXPECT_EQ(blocks[0].d, 0u);
+    EXPECT_EQ(blocks[1].d, 0u);
+    EXPECT_EQ(blocks[2].d, 1u);
+    EXPECT_EQ(blocks[3].d, 0x7bffu);
+    EXPECT_EQ(blocks[4].d, 0x7c00u);
+    EXPECT_EQ(blocks[5].d, 0x7c00u);  // max_abs 取绝对值，d 恒为非负
+    EXPECT_EQ(blocks[0].qs[0], 0u);    // 全零块直接清零
+    EXPECT_EQ(blocks[1].qs[0], 0x88u); // 缩放下溢，量化到零点
+    EXPECT_EQ(blocks[2].qs[0], 0x8fu);
+    EXPECT_EQ(blocks[3].qs[0], 0x8fu);
+    EXPECT_EQ(blocks[4].qs[0], 0x88u); // 缩放溢出为无穷，量化到零点
+    EXPECT_EQ(blocks[5].qs[0], 0x88u);
+}
+
+TEST(Q40QuantizeTest, RejectsNonFiniteValuesAndWrongDataSize) {
+    Tensor src({2}, 7.0f);
+    src.data[1] = std::numeric_limits<float>::quiet_NaN();
+    EXPECT_THROW(QuantizeToQ40(src), std::invalid_argument);
+    src.data[1] = std::numeric_limits<float>::infinity();
+    EXPECT_THROW(QuantizeToQ40(src), std::invalid_argument);
+    src.data.pop_back();
+    EXPECT_THROW(QuantizeToQ40(src), std::invalid_argument);
+    src.data.clear();
+    EXPECT_THROW(QuantizeToQ40(src), std::invalid_argument);
+    src.data.resize(4);
+    EXPECT_THROW(QuantizeToQ40(src), std::invalid_argument);
+}
+
+TEST(Q40QuantizeTest, BlocksAreDecodedLikeGgufQ40) {
+    Tensor src({2, Q40_BLOCK_SIZE});
+    for (size_t i = 0; i < src.size(); ++i) {
+        src.data[i] = std::sin(static_cast<float>(i) * 0.37f) * 3.0f;
+    }
+    const auto blocks = QuantizeToQ40(src);
+    ASSERT_EQ(blocks.size(), 2u);
+
+    std::vector<uint8_t> raw;
+    for (const auto& block : blocks) {
+        const auto* bytes = reinterpret_cast<const uint8_t*>(&block);
+        raw.insert(raw.end(), bytes, bytes + sizeof(block));
+    }
+    const Tensor decoded = LoadQuantizedTensor(raw, src.GetShape(), GgmlTypeQ40);
+    ASSERT_EQ(decoded.data.size(), src.data.size());
+    for (size_t i = 0; i < src.size(); ++i) {
+        const BlockQ40& block = blocks[i / Q40_BLOCK_SIZE];
+        const size_t j = i % Q40_BLOCK_SIZE;
+        const int q = j < Q40_BLOCK_SIZE / 2
+                          ? static_cast<int>(block.qs[j] & 0x0fu) - 8
+                          : static_cast<int>(block.qs[j - Q40_BLOCK_SIZE / 2] >> 4) - 8;
+        EXPECT_FLOAT_EQ(decoded.data[i], fp16::ToFloat(block.d) * static_cast<float>(q));
+    }
+}
+
 TEST(GgufDecodeTest, Q40BlockLayoutMatchesGguf) {
     EXPECT_EQ(Q40_BLOCK_SIZE, 32);
     EXPECT_EQ(sizeof(BlockQ40), 18u);

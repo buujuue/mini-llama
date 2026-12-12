@@ -20,3 +20,8 @@ Tensor DequantizeFromQ80(const std::vector<BlockQ80>& blocks,
 // 输入形状为 [in_features] 或 [batch, in_features]，输出保留输入的维数。
 Tensor LinearQ80(const Tensor& x, const std::vector<BlockQ80>& weight,
                  const std::vector<std::size_t>& weight_shape);
+
+// 沿最后一维量化为 Q4_0，每 32 个值打包为一个块，尾部按零点补到整块。
+// 缩放因子舍入溢出时存为 FP16 无穷，块内量化值均为零点。
+// 输入含非有限值或数据长度与 shape 不符时抛出 std::invalid_argument。
+std::vector<BlockQ40> QuantizeToQ40(const Tensor& src);
