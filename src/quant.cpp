@@ -23,6 +23,19 @@ std::size_t Q80BlocksPerRow(std::size_t row_size) {
     return (row_size - 1) / Q80_BLOCK_SIZE + 1;
 }
 
+std::size_t Q40BlocksPerRow(std::size_t row_size) {
+    return (row_size - 1) / Q40_BLOCK_SIZE + 1;
+}
+
+// index 为一个块内的元素下标 [0, Q40_BLOCK_SIZE)；低四位在前 16 个值，高四位在后 16 个值。
+int Q40SignedValue(const BlockQ40& block, std::size_t index) {
+    constexpr std::size_t half = Q40_BLOCK_SIZE / 2;
+    const bool low = index < half;
+    const std::uint8_t packed = block.qs[low ? index : index - half];
+    const unsigned nibble = low ? (packed & 0x0fu) : (packed >> 4);
+    return static_cast<int>(nibble) - kQ40ZeroPoint;
+}
+
 std::uint16_t FloatToFp16(float value) {
     std::uint32_t bits = 0;
     std::memcpy(&bits, &value, sizeof(bits));
@@ -212,7 +225,7 @@ std::vector<BlockQ40> QuantizeToQ40(const Tensor& src) {
         throw std::invalid_argument("QuantizeToQ40: tensor data size does not match shape");
     }
     const std::size_t row_size = shape.empty() ? total : shape.back();
-    const std::size_t row_blocks = (row_size - 1) / Q40_BLOCK_SIZE + 1;
+    const std::size_t row_blocks = Q40BlocksPerRow(row_size);
 
     std::vector<BlockQ40> blocks;
     blocks.reserve(total / row_size * row_blocks);
@@ -256,4 +269,95 @@ std::vector<BlockQ40> QuantizeToQ40(const Tensor& src) {
     }
 
     return blocks;
+}
+
+Tensor DequantizeFromQ40(const std::vector<BlockQ40>& blocks,
+                         const std::vector<std::size_t>& shape) {
+    const std::size_t total = Tensor::CheckNumel(shape);
+    const std::size_t row_size = shape.empty() ? total : shape.back();
+    const std::size_t row_blocks = Q40BlocksPerRow(row_size);
+    const std::size_t expected_blocks = total / row_size * row_blocks;
+
+    if (blocks.size() != expected_blocks) {
+        throw std::runtime_error("DequantizeFromQ40: block count mismatch: expected " +
+                                 std::to_string(expected_blocks) + ", got " +
+                                 std::to_string(blocks.size()));
+    }
+
+    Tensor dst(shape);
+    std::size_t block_idx = 0;
+
+    for (std::size_t row_offset = 0; row_offset < total; row_offset += row_size) {
+        for (std::size_t row_block = 0; row_block < row_blocks; ++row_block) {
+            const std::size_t block_offset = row_block * Q40_BLOCK_SIZE;
+            const BlockQ40& block = blocks[block_idx++];
+            const float scale = fp16::ToFloat(block.d);
+            for (std::size_t i = 0; i < Q40_BLOCK_SIZE; ++i) {
+                const std::size_t value_index = block_offset + i;
+                if (value_index >= row_size) {
+                    break;
+                }
+                dst.data[row_offset + value_index] =
+                    scale * static_cast<float>(Q40SignedValue(block, i));
+            }
+        }
+    }
+    return dst;
+}
+
+Tensor LinearQ40(const Tensor& x, const std::vector<BlockQ40>& weight,
+                 const std::vector<std::size_t>& weight_shape) {
+    if (weight_shape.size() != 2) {
+        throw std::runtime_error("LinearQ40: expected 2D weight shape");
+    }
+
+    const auto& x_shape = x.GetShape();
+    if (x_shape.size() != 1 && x_shape.size() != 2) {
+        throw std::runtime_error(
+            "LinearQ40: expected x shape [in_features] or [batch, in_features]");
+    }
+    const std::size_t in_features = weight_shape[1];
+    if (x_shape.back() != in_features) {
+        throw std::runtime_error("LinearQ40: expected " + std::to_string(in_features) +
+                                 " input features, got " + std::to_string(x_shape.back()));
+    }
+    if (x.size() != Tensor::CheckNumel(x_shape)) {
+        throw std::runtime_error("LinearQ40: input data size does not match shape");
+    }
+
+    Tensor::CheckNumel(weight_shape);
+    const std::size_t out_features = weight_shape[0];
+    const std::size_t row_blocks = Q40BlocksPerRow(in_features);
+    const std::size_t expected_blocks = out_features * row_blocks;
+    if (weight.size() != expected_blocks) {
+        throw std::runtime_error("LinearQ40: block count mismatch: expected " +
+                                 std::to_string(expected_blocks) + ", got " +
+                                 std::to_string(weight.size()));
+    }
+
+    const bool is_1d = x_shape.size() == 1;
+    const std::size_t rows = is_1d ? 1 : x_shape[0];
+    Tensor result(is_1d ? std::vector<std::size_t>{out_features}
+                        : std::vector<std::size_t>{rows, out_features});
+    for (std::size_t row = 0; row < rows; ++row) {
+        const float* x_row = x.data.data() + row * in_features;
+        float* output_row = result.data.data() + row * out_features;
+        for (std::size_t out = 0; out < out_features; ++out) {
+            const BlockQ40* weight_row = weight.data() + out * row_blocks;
+            float sum = 0.0f;
+            for (std::size_t row_block = 0; row_block < row_blocks; ++row_block) {
+                const BlockQ40& block = weight_row[row_block];
+                const float scale = fp16::ToFloat(block.d);
+                const std::size_t block_offset = row_block * Q40_BLOCK_SIZE;
+                const std::size_t block_len = std::min<std::size_t>(
+                    Q40_BLOCK_SIZE, in_features - block_offset);
+                for (std::size_t i = 0; i < block_len; ++i) {
+                    const float w = scale * static_cast<float>(Q40SignedValue(block, i));
+                    sum += x_row[block_offset + i] * w;
+                }
+            }
+            output_row[out] = sum;
+        }
+    }
+    return result;
 }

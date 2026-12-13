@@ -25,3 +25,13 @@ Tensor LinearQ80(const Tensor& x, const std::vector<BlockQ80>& weight,
 // 缩放因子舍入溢出时存为 FP16 无穷，块内量化值均为零点。
 // 输入含非有限值或数据长度与 shape 不符时抛出 std::invalid_argument。
 std::vector<BlockQ40> QuantizeToQ40(const Tensor& src);
+
+// 沿最后一维反量化为 F32，shape 各轴必须为正，块数必须与 shape 匹配。
+// 空 shape 表示一个标量，需要一个块。
+Tensor DequantizeFromQ40(const std::vector<BlockQ40>& blocks,
+                         const std::vector<std::size_t>& shape);
+
+// 逐块读取 [out_features, in_features] 的 Q4_0 权重，与 F32 输入计算点积。
+// 输入形状为 [in_features] 或 [batch, in_features]，输出保留输入的维数。
+Tensor LinearQ40(const Tensor& x, const std::vector<BlockQ40>& weight,
+                 const std::vector<std::size_t>& weight_shape);

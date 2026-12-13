@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "ops.h"
 #include "quant.h"
 #include "quantized_tensor.h"
 
@@ -460,6 +461,126 @@ TEST(Q40QuantizeTest, BlocksAreDecodedLikeGgufQ40) {
                           : static_cast<int>(block.qs[j - Q40_BLOCK_SIZE / 2] >> 4) - 8;
         EXPECT_FLOAT_EQ(decoded.data[i], fp16::ToFloat(block.d) * static_cast<float>(q));
     }
+}
+
+TEST(Q40DequantizeTest, RestoresShapeAndSkipsRowPadding) {
+    constexpr size_t row_size = Q40_BLOCK_SIZE + 1;
+    std::vector<BlockQ40> blocks(4);
+    for (auto& block : blocks) {
+        block = BlockQ40{};
+        for (size_t j = 0; j < Q40_BLOCK_SIZE / 2; ++j) {
+            block.qs[j] = 0x88u;  // 零点：低/高半字节均为 8。
+        }
+    }
+    blocks[0].d = 0x3800u;  // 0.5
+    blocks[0].qs[Q40_BLOCK_SIZE / 2 - 1] = 0x1fu;  // 索引 15 为 7，索引 31 为 -7。
+    blocks[1].d = 0x4000u;  // 2
+    blocks[1].qs[0] = 0x8bu;  // 索引 32 为 3，高半字节是行尾填充。
+    blocks[2].d = 0xc000u;  // -2
+    blocks[2].qs[0] = 0x47u;  // 索引 33 为 -1，索引 49 为 -4。
+    blocks[3].d = 0x0001u;  // 2^-24
+    blocks[3].qs[0] = 0x47u;  // 索引 65 为 -1，高半字节是行尾填充。
+
+    const std::vector<size_t> shape{2, 1, row_size};
+    const Tensor dst = DequantizeFromQ40(blocks, shape);
+    EXPECT_EQ(dst.GetShape(), shape);
+    std::vector<float> expected(2 * row_size, 0.0f);
+    expected[15] = 3.5f;
+    expected[31] = -3.5f;
+    expected[32] = 6.0f;
+    expected[33] = 2.0f;
+    expected[49] = 8.0f;
+    expected[row_size + Q40_BLOCK_SIZE] = std::ldexp(-1.0f, -24);
+    EXPECT_EQ(dst.data, expected);
+}
+
+TEST(Q40DequantizeTest, ValidatesShapeAndBlockCount) {
+    const Tensor scalar(std::vector<size_t>{}, -3.5f);
+    const auto blocks = QuantizeToQ40(scalar);
+    const Tensor restored = DequantizeFromQ40(blocks, scalar.GetShape());
+    EXPECT_TRUE(restored.GetShape().empty());
+    EXPECT_EQ(restored.data, scalar.data);
+
+    EXPECT_THROW(DequantizeFromQ40({}, {}), std::runtime_error);
+    EXPECT_THROW(DequantizeFromQ40(blocks, {0, 1}), std::runtime_error);
+    EXPECT_THROW(DequantizeFromQ40(blocks, {2, std::numeric_limits<size_t>::max()}),
+                 std::runtime_error);
+    EXPECT_THROW(DequantizeFromQ40(blocks, {2, 1}), std::runtime_error);
+}
+
+TEST(Q40DequantizeTest, RoundTripsThroughQuantize) {
+    Tensor src({2, Q40_BLOCK_SIZE + 1});
+    for (size_t i = 0; i < src.size(); ++i) {
+        src.data[i] = std::sin(static_cast<float>(i) * 0.37f) * 3.0f;
+    }
+
+    const Tensor dst = DequantizeFromQ40(QuantizeToQ40(src), src.GetShape());
+    EXPECT_EQ(dst.GetShape(), src.GetShape());
+    for (size_t i = 0; i < src.size(); ++i) {
+        EXPECT_LT(std::abs(src.data[i] - dst.data[i]), 0.3f);
+    }
+}
+
+TEST(Q40LinearTest, ComputesSingleAndBatchedDotProducts) {
+    constexpr size_t in_features = Q40_BLOCK_SIZE + 1;
+    std::vector<BlockQ40> blocks(4);
+    for (auto& block : blocks) {
+        block.d = 0x3c00u;  // 1.0
+        for (size_t j = 0; j < Q40_BLOCK_SIZE / 2; ++j) {
+            block.qs[j] = 0x88u;
+        }
+    }
+    blocks[0].qs[0] = 0x97u;   // 输出 0：索引 0 为 -1，索引 16 为 1。
+    blocks[1].qs[0] = 0x8au;   // 输出 0：索引 32 为 2。
+    blocks[2].qs[0] = 0x86u;   // 输出 1：索引 0 为 -2。
+    blocks[2].qs[2] = 0x8fu;  // 输出 1：索引 2 为 7。
+
+    Tensor batch({2, in_features});
+    batch.data[0] = 2.0f;
+    batch.data[2] = 3.0f;
+    batch.data[16] = 4.0f;
+    batch.data[Q40_BLOCK_SIZE] = 5.0f;
+    batch.data[in_features] = 1.0f;
+    batch.data[in_features + Q40_BLOCK_SIZE] = -2.0f;
+    Tensor single({in_features});
+    single.data.assign(batch.data.begin(), batch.data.begin() + in_features);
+
+    const Tensor single_result = LinearQ40(single, blocks, {2, in_features});
+    EXPECT_EQ(single_result.GetShape(), (std::vector<size_t>{2}));
+    EXPECT_EQ(single_result.data, (std::vector<float>{12.0f, 17.0f}));
+    const Tensor batch_result = LinearQ40(batch, blocks, {2, in_features});
+    EXPECT_EQ(batch_result.GetShape(), (std::vector<size_t>{2, 2}));
+    EXPECT_EQ(batch_result.data, (std::vector<float>{12.0f, 17.0f, -5.0f, -2.0f}));
+}
+
+TEST(Q40LinearTest, MatchesF32LinearForExactlyRepresentableWeights) {
+    Tensor weight({3, Q40_BLOCK_SIZE});
+    for (size_t i = 0; i < weight.size(); ++i) {
+        weight.data[i] = static_cast<float>(i % 15) - 7.0f;  // 每行 d=1，量化无损。
+    }
+    Tensor x({Q40_BLOCK_SIZE});
+    for (size_t i = 0; i < x.size(); ++i) {
+        x.data[i] = static_cast<float>(i % 7) - 3.0f;
+    }
+
+    const Tensor expected = Linear(x, weight);
+    const Tensor actual = LinearQ40(x, QuantizeToQ40(weight), weight.GetShape());
+    EXPECT_EQ(actual.GetShape(), expected.GetShape());
+    EXPECT_EQ(actual.data, expected.data);
+}
+
+TEST(Q40LinearTest, RejectsInvalidShapesAndStorage) {
+    Tensor x({2});
+    const std::vector<BlockQ40> blocks(1);
+    EXPECT_THROW(LinearQ40(x, blocks, {2}), std::runtime_error);
+    EXPECT_THROW(LinearQ40(Tensor({1, 1, 2}), blocks, {1, 2}), std::runtime_error);
+    EXPECT_THROW(LinearQ40(x, blocks, {1, 3}), std::runtime_error);
+    EXPECT_THROW(LinearQ40(x, blocks, {0, 2}), std::runtime_error);
+    EXPECT_THROW(LinearQ40(x, blocks, {std::numeric_limits<size_t>::max(), 2}),
+                 std::runtime_error);
+    EXPECT_THROW(LinearQ40(x, {}, {1, 2}), std::runtime_error);
+    x.data.pop_back();
+    EXPECT_THROW(LinearQ40(x, blocks, {1, 2}), std::runtime_error);
 }
 
 TEST(GgufDecodeTest, Q40BlockLayoutMatchesGguf) {
