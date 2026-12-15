@@ -3,7 +3,7 @@
 // GGUF 加载适配自 mini-llama-cpp/src/gguf_loader.cc，解码公式适配自 src/quant.cc。
 
 #include "gguf_loader.h"
-#include "fp16.h"
+#include "tool.h"
 #include "gguf.h"
 #include "model.h"
 #include "tensor.h"

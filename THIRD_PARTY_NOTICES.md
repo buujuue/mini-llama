@@ -11,9 +11,10 @@
 `src/gguf.cpp` 中的值读取、类型名、类型化元数据读取辅助函数及 `ReadGgufTensorRaw` 适配自课程参考源码的 `src/gguf.cc`。
 `src/gguf_loader.cpp` 中的名称映射、形状映射、配置构建、模型加载及权重形状校验适配自课程参考源码的 `src/gguf_loader.cc`。
 F16 转换与 Q8_0/Q4_0/Q4_1 解码公式适配自 `src/quant.cc`，加载后使用本项目的 F32 `Tensor`。
-`src/quant.cpp` 的 Q8_0 量化、反量化、线性计算和 Q4_0 量化同样适配自课程的 `src/quant.cc`，与 GGUF 加载器复用 `src/fp16.h` 中的解码函数。
-`include/quantized_tensor.h` 的 `BlockQ40` 布局及对应测试适配自课程参考源码的
+`src/quant.cpp` 的 Q8_0 量化、反量化、线性计算和 Q4_0 量化同样适配自课程的 `src/quant.cc`，与 GGUF 加载器复用 `include/tool.h` 中的解码函数。
+`include/quantized_tensor.h` 的 `QuantizedTensor`、`BlockQ40`、`BlockQ41` 布局及对应测试适配自课程参考源码的
 `include/mini_llama/quantized_tensor.h` 和 `tests/gtest/test_quant.cc`。
+`src/ops.cpp` 中的量化 Linear 重载适配自课程的 `src/ops.cc`。
 `test/test_gguf.cpp` 的基础场景移植自 `tests/gtest/test_gguf.cc`，
 `test/test_gguf_loader.cpp` 的完整加载、前向衔接与加载失败场景适配自 `tests/gtest/test_gguf_loader.cc`，
 自建模型字节布局参考 `tests/gguf_loader_fixture.h`。

@@ -199,6 +199,50 @@ TEST(OpsMatmulTest, RejectsMismatchedInnerDimensionDespiteEqualElementCounts) {
                              "a shape: [2, 3]", "b shape: [2, 3]"});
 }
 
+TEST(OpsQuantizedLinearTest, DispatchesF32AndChecksStorage) {
+    QuantizedTensor weight;
+    weight.shape = {2, 2};
+    weight.f32_data = {1, 2, 3, -1};
+    const Tensor x = TensorWithValues({1, 2}, {2, 3});
+    ExpectTensorNear(Linear(x, weight), {1, 2}, {8, 3});
+    weight.f32_data.pop_back();
+    EXPECT_THROW(Linear(x, weight), std::runtime_error);
+}
+
+TEST(OpsQuantizedLinearTest, DispatchesQ80AndQ40) {
+    const Tensor x = TensorWithValues({2}, {2, 3});
+    QuantizedTensor weight;
+    weight.shape = {1, 2};
+    weight.type = QuantType::Q80;
+    weight.q8_0_data = {{0x3c00, {-1, 3}}}; // d = 1
+    ExpectTensorNear(Linear(x, weight), {1}, {7});
+
+    weight.type = QuantType::Q40;
+    weight.q4_0_data = {{0x3800, {10, 6}}}; // d = 0.5，权重为 [1, -1]
+    ExpectTensorNear(Linear(x, weight), {1}, {-1});
+}
+
+TEST(OpsQuantizedLinearTest, Q41AppliesOffsetAndDecodesBothNibblesAndTail) {
+    QuantizedTensor weight;
+    weight.type = QuantType::Q41;
+    weight.shape = {1, 33};
+    // 第一块 d = 0.5，m = -1，索引 0 和 16 对应 0.5 和 2。尾块首值为 5。
+    weight.q4_1_data = {{0x3800, 0xbc00, {0x63}}, {0x3c00, 0x3c00, {4}}};
+    Tensor x({2, 33});
+    x.At2D(0, 0) = 2;
+    x.At2D(0, 16) = 3;
+    x.At2D(1, 32) = -2;
+    ExpectTensorNear(Linear(x, weight), {2, 1}, {7, -10});
+    weight.q4_1_data.pop_back();
+    EXPECT_THROW(Linear(x, weight), std::runtime_error);
+}
+
+TEST(OpsQuantizedLinearTest, RejectsUnknownType) {
+    QuantizedTensor weight;
+    weight.type = static_cast<QuantType>(99);
+    EXPECT_THROW(Linear(Tensor({1}), weight), std::runtime_error);
+}
+
 // Linear：权重按 [out_features, in_features] 存放，不要求方阵。
 TEST(OpsLinearTest, VectorInputProducesVectorProjection) {
     const Tensor x = TensorWithValues({3}, {1, 2, 3});

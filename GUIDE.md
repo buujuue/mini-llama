@@ -25,11 +25,11 @@ mini_llama/
 │       └── agents/openai.yaml     # 禁用隐式调用
 ├── include/                       # 自己实现的头文件
 │   ├── tensor.h                    # Tensor：构造、元信息/数据查询、AssertShape/Reshape、通用/1D–4D 访问和行指针
-│   ├── quant.h                     # Q8_0、Q4_0 量化/反量化与线性计算接口
-│   ├── quantized_tensor.h          # QuantType 枚举与 Q8_0、Q4_0 量化块布局
-│   ├── tool.h                      # 公共类型与编译期常量，当前定义 RopeType 与 BackendKind
+│   ├── quant.h                     # Q8_0、Q4_0 量化/反量化及 Q8_0、Q4_0、Q4_1 线性计算接口
+│   ├── quantized_tensor.h          # QuantizedTensor 权重容器、QuantType 与三种量化块布局
+│   ├── tool.h                      # RopeType 枚举与量化器、GGUF 加载器共用的 FP16 转 F32 函数
 │   ├── backend.h                   # BackendConfig、后端名称解析/校验与执行说明；CUDA 接口仅保留签名
-│   ├── ops.h                       # 六个 F32 基础算子的接口、RoPE 辅助函数与形状约定
+│   ├── ops.h                       # 六个 F32 基础算子及量化 Linear 重载、RoPE 辅助函数与形状约定
 │   ├── model.h                     # ModelConfig、LayerWeights 与 Model 的 F32 权重结构
 │   ├── loader.h                    # ModelDescriptor、枚举元信息、ParseDescriptor 与 LoadModel 接口
 │   ├── gguf.h                      # GGUF v3 元数据/张量信息、GgufReader、InspectGguf、v2/v3 类型化元数据与原始张量读取接口
@@ -50,10 +50,9 @@ mini_llama/
 ├── src/                           # 自己实现的源文件
 │   ├── main.cpp                    # mini-llama 的 generate、run 和 bench 命令入口
 │   ├── tensor.cpp                  # Tensor 实现与形状、索引检查
-│   ├── quant.cpp                   # CPU Q8_0/Q4_0 按行分块量化、反量化及单向量和批量线性计算
-│   ├── fp16.h                      # 量化器和 GGUF 加载器共用的 FP16 转 F32 函数
+│   ├── quant.cpp                   # CPU Q8_0/Q4_0 按行量化、反量化及 Q8_0/Q4_0/Q4_1 单向量和批量线性计算
 │   ├── backend.cpp                 # CPU 后端解析/校验与执行说明；CUDA 查询接口抛出未实现异常
-│   ├── ops.cpp                     # Matmul/Linear Naive 实现，以及 RmsNorm、Softmax、SwiGlu、Rope
+│   ├── ops.cpp                     # Matmul/Linear Naive 实现与量化权重分发，以及 RmsNorm、Softmax、SwiGlu、Rope
 │   ├── forward.cpp                 # 批次输入检查、CPU 注意力与 SwiGlu/FFN 前向；ForwardToken 为内部函数
 │   ├── sampler.cpp                 # 已接入静态库的贪心、温度与 Top-k 采样；Sample 按参数分派并校验输入
 │   ├── debug.cpp                   # 已接入静态库的 CPU prefill/decode 基准与诊断输出

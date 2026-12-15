@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "quant.h"
 #include "tensor.h"
 
 enum class Mode {
@@ -128,6 +129,27 @@ Tensor Linear(const Tensor& x, const Tensor& weight) {
                                    "，x shape: " + ShapeToString(x) + "，weight shape: " + ShapeToString(weight) +
                                    "。");
     }
+}
+
+Tensor Linear(const Tensor& x, const QuantizedTensor& weight) {
+    switch (weight.type) {
+        case QuantType::F32: {
+            if (weight.f32_data.size() != Tensor::CheckNumel(weight.shape) ||
+                x.size() != Tensor::CheckNumel(x.GetShape())) {
+                throw std::runtime_error("Ops::Linear F32 数据长度与形状不匹配");
+            }
+            Tensor dense(weight.shape);
+            dense.data = weight.f32_data;
+            return Linear(x, dense);
+        }
+        case QuantType::Q80:
+            return LinearQ80(x, weight.q8_0_data, weight.shape);
+        case QuantType::Q40:
+            return LinearQ40(x, weight.q4_0_data, weight.shape);
+        case QuantType::Q41:
+            return LinearQ41(x, weight.q4_1_data, weight.shape);
+    }
+    throw std::runtime_error("Ops::Linear 未知的量化类型");
 }
 
 Tensor RmsNorm(const Tensor& x, const Tensor& weight, float eps) {

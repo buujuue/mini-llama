@@ -15,6 +15,7 @@
 #include "ops.h"
 #include "quant.h"
 #include "quantized_tensor.h"
+#include "tool.h"
 
 // 与 test_forward.cpp 一致，直接包含实现来测试内部形状映射、解码与校验。
 #include "../src/gguf_loader.cpp"

@@ -35,3 +35,7 @@ Tensor DequantizeFromQ40(const std::vector<BlockQ40>& blocks,
 // 输入形状为 [in_features] 或 [batch, in_features]，输出保留输入的维数。
 Tensor LinearQ40(const Tensor& x, const std::vector<BlockQ40>& weight,
                  const std::vector<std::size_t>& weight_shape);
+
+// Q4_1 按块解码 w = d * q + m，输入输出形状同 LinearQ40。
+Tensor LinearQ41(const Tensor& x, const std::vector<BlockQ41>& weight,
+                 const std::vector<std::size_t>& weight_shape);
