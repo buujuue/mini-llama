@@ -598,10 +598,11 @@ static int RunGenerate(int argc, char** argv) {
         std::cout << tokens[i];
     }
     std::cout << "]\n";
-    ThreadPool thread_pool(n_threads);
+    auto* thread_pool = ThreadPool::Instance();
+    thread_pool->Init(n_threads);
     std::cout << "sampling: temperature=" << temperature << ", top_k=" << top_k << ", seed=" << seed << "\n";
     std::cout << "quant: " << QuantModeToString(quant_mode) << "\n";
-    std::cout << "threads: " << thread_pool.GetThreadCount() << "\n\n";
+    std::cout << "threads: " << thread_pool->GetThreadCount() << "\n\n";
     if (backend_config.kind == BackendKind::Cuda) {
         PrintCudaExecutionSummary(model);
         std::cout << "\n";

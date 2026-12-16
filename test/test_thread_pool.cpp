@@ -8,36 +8,27 @@
 #include <thread>
 #include <vector>
 
-TEST(ThreadPoolTest, UsesHardwareCountWhenOmittedOrZero) {
-    const auto hardware = std::thread::hardware_concurrency();
-    const auto expected = hardware == 0 ? 4u : hardware;
-    ThreadPool automatic;
-    ThreadPool zero(0);
-    EXPECT_EQ(automatic.GetThreadCount(), expected);
-    EXPECT_EQ(zero.GetThreadCount(), expected);
-}
+class ThreadPoolTest : public testing::Test {
+protected:
+    ThreadPool& pool = *ThreadPool::Instance();
 
-TEST(ThreadPoolTest, EmptySmallAndSingleThread) {
-    ThreadPool pool(3);
+    void SetUp() override { pool.Init(3); }
+};
+
+TEST_F(ThreadPoolTest, EmptyAndSmallRangesRunInline) {
     pool.ParallelFor(0, [](size_t, size_t) { FAIL(); });
     const auto caller = std::this_thread::get_id();
-    auto check_inline = [&](ThreadPool& target, size_t n) {
-        int calls = 0;
-        target.ParallelFor(n, [&](size_t begin, size_t end) {
-            EXPECT_EQ(std::this_thread::get_id(), caller);
-            EXPECT_EQ(begin, 0u);
-            EXPECT_EQ(end, n);
-            ++calls;
-        });
-        EXPECT_EQ(calls, 1);
-    };
-    check_inline(pool, 47);
-    ThreadPool single(1);
-    check_inline(single, 1024);
+    int calls = 0;
+    pool.ParallelFor(47, [&](size_t begin, size_t end) {
+        EXPECT_EQ(std::this_thread::get_id(), caller);
+        EXPECT_EQ(begin, 0u);
+        EXPECT_EQ(end, 47u);
+        ++calls;
+    });
+    EXPECT_EQ(calls, 1);
 }
 
-TEST(ThreadPoolTest, SplitsRemainderAndReusesWorkers) {
-    ThreadPool pool(3);
+TEST_F(ThreadPoolTest, SplitsRemainderAndReusesWorkers) {
     const auto caller = std::this_thread::get_id();
     for (int round = 0; round < 2; ++round) {
         std::atomic<int> started{0};
@@ -49,7 +40,7 @@ TEST(ThreadPoolTest, SplitsRemainderAndReusesWorkers) {
             if (++started == 3) ready.set_value();
             gate.wait();
             thread_local int visits = 0;
-            EXPECT_EQ(visits++, round);
+            EXPECT_EQ(visits++ % 2, round);
             EXPECT_NE(std::this_thread::get_id(), caller);
             for (size_t i = begin; i < end; ++i) result.at(i) = static_cast<int>(end);
         });
@@ -59,8 +50,7 @@ TEST(ThreadPoolTest, SplitsRemainderAndReusesWorkers) {
     }
 }
 
-TEST(ThreadPoolTest, WaitsForOtherTasksBeforeRethrowing) {
-    ThreadPool pool(3);
+TEST_F(ThreadPoolTest, WaitsForOtherTasksBeforeRethrowing) {
     std::atomic<int> completed{0};
     EXPECT_THROW(pool.ParallelFor(48, [&](size_t begin, size_t) {
         if (begin == 0) throw std::runtime_error("worker error");
@@ -71,8 +61,7 @@ TEST(ThreadPoolTest, WaitsForOtherTasksBeforeRethrowing) {
     EXPECT_EQ(completed.load(), 5);
 }
 
-TEST(ThreadPoolTest, NestedCallsRunInline) {
-    ThreadPool pool(3);
+TEST_F(ThreadPoolTest, NestedCallsRunInline) {
     std::atomic<int> calls{0};
     pool.ParallelFor(48, [&](size_t, size_t) {
         const auto worker = std::this_thread::get_id();
@@ -85,14 +74,12 @@ TEST(ThreadPoolTest, NestedCallsRunInline) {
     EXPECT_EQ(calls.load(), 3);
 }
 
-TEST(ThreadPoolTest, ExplicitCountsAreIndependent) {
-    ThreadPool three(3);
-    ThreadPool two(2);
-    EXPECT_EQ(three.GetThreadCount(), 3u);
-    EXPECT_EQ(two.GetThreadCount(), 2u);
-    std::atomic<int> calls{0};
-    three.ParallelFor(96, [&](size_t, size_t) { ++calls; });
-    EXPECT_EQ(calls.load(), 3);
-    two.ParallelFor(96, [&](size_t, size_t) { ++calls; });
-    EXPECT_EQ(calls.load(), 5);
+TEST_F(ThreadPoolTest, SharesInstanceAndKeepsWorkerCount) {
+    EXPECT_EQ(ThreadPool::Instance(), &pool);
+    pool.AddTask(std::packaged_task<void()>([this] {
+        EXPECT_EQ(ThreadPool::Instance(), &pool);
+    })).get();
+    EXPECT_NO_THROW(pool.Init(3));
+    EXPECT_THROW(pool.Init(2), std::logic_error);
+    EXPECT_EQ(pool.GetThreadCount(), 3u);
 }

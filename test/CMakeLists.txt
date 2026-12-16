@@ -34,6 +34,10 @@ endif()
 add_executable(tensor_tests test_tensor.cpp)
 target_link_libraries(tensor_tests PRIVATE mini_llama GTest::gtest_main)
 
+# 单例启动工作线程后固定线程数，初始化测试使用独立进程。
+add_executable(thread_pool_init_tests test_thread_pool_init.cpp)
+target_link_libraries(thread_pool_init_tests PRIVATE mini_llama GTest::gtest_main)
+
 add_executable(thread_pool_tests test_thread_pool.cpp)
 target_link_libraries(thread_pool_tests PRIVATE mini_llama GTest::gtest_main)
 
@@ -109,6 +113,7 @@ target_link_libraries(run_chat_tests PRIVATE mini_llama GTest::gtest_main)
 
 include(GoogleTest)
 gtest_discover_tests(tensor_tests PROPERTIES TIMEOUT 10)
+gtest_discover_tests(thread_pool_init_tests PROPERTIES TIMEOUT 10 LABELS thread_pool)
 gtest_discover_tests(thread_pool_tests PROPERTIES TIMEOUT 10 LABELS thread_pool)
 gtest_discover_tests(ops_tests PROPERTIES TIMEOUT 10 LABELS ops)
 gtest_discover_tests(backend_tests PROPERTIES TIMEOUT 10 LABELS backend)

@@ -1,15 +1,33 @@
 #include "thread_pool.h"
 
 #include <exception>
+#include <stdexcept>
 #include <utility>
 
 static thread_local bool is_worker = false;
 
-ThreadPool::ThreadPool(size_t count) : thread_count_(count) {
-    if (thread_count_ == 0) {
-        thread_count_ = std::thread::hardware_concurrency();
-        if (thread_count_ == 0) thread_count_ = 4;
+ThreadPool* ThreadPool::Instance() {
+    static ThreadPool pool;
+    return &pool;
+}
+
+ThreadPool::ThreadPool() { Init(); }
+
+void ThreadPool::Init(size_t count) {
+    if (count == 0) {
+        count = std::thread::hardware_concurrency();
+        if (count == 0) count = 4;
     }
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!workers_.empty() && count != thread_count_) {
+        throw std::logic_error("Cannot change thread count after workers have started");
+    }
+    thread_count_ = count;
+}
+
+size_t ThreadPool::GetThreadCount() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return thread_count_;
 }
 
 ThreadPool::~ThreadPool() { Stop(); }
@@ -57,7 +75,7 @@ void ThreadPool::ParallelFor(size_t n, const std::function<void(size_t, size_t)>
     if (n == 0) return;
 
     constexpr size_t kMinChunk = 16;
-    const size_t count = thread_count_;
+    const size_t count = GetThreadCount();
     // 工作线程串行处理嵌套调用，避免所有线程都在等待子任务。
     if (is_worker || count == 1 || n / count < kMinChunk) {
         fn(0, n);
