@@ -9,12 +9,13 @@
 #include <string>
 #include <vector>
 
+#include "matmul_optimized.h"
 #include "ops.h"
 #include "thread_pool.h"
 
 namespace {
 
-// 只通过公开接口测试算子；预期数值使用手算、已知数学结果或串行计算。
+// 算子测试以公开接口为主，单独验证 LinearSimd；预期数值使用手算、已知数学结果或串行计算。
 // 与课程参考实现一致：非法形状/空输入抛 runtime_error，RoPE 负位置抛 out_of_range。
 // 仅测试已实现的 Matmul、Linear、RmsNorm、Softmax、SwiGlu 和 Rope。
 
@@ -320,6 +321,34 @@ TEST(OpsLinearTest, ProjectsBothInputRanksAcrossUnevenChunks) {
         const float expected = 0.5f * j - 2.0f * (j % 7) - 1.25f;
         EXPECT_FLOAT_EQ(vector.At1D(j), expected) << j;
         EXPECT_FLOAT_EQ(row.At2D(0, j), expected) << j;
+    }
+}
+
+TEST(OpsLinearTest, MatchesSerialDotAcrossSimdWidthsAndTails) {
+    for (size_t n = 1; n <= 19; ++n) {
+        SCOPED_TRACE(n);
+        Tensor x({n});
+        Tensor weight({3, n});
+        for (size_t k = 0; k < n; ++k) {
+            x.data[k] = (static_cast<int>(k % 7) - 3) * 0.25f;
+        }
+        for (size_t i = 0; i < weight.size(); ++i) {
+            weight.data[i] = (static_cast<int>(i % 11) - 5) * 0.125f;
+        }
+        const Tensor y = Linear(x, weight);
+        const Tensor simd = LinearSimd(x, weight);
+        const Tensor row = LinearSimd(x.Reshape({1, n}, "test"), weight);
+        ASSERT_EQ(simd.GetShape(), std::vector<size_t>{3});
+        ASSERT_EQ(row.GetShape(), (std::vector<size_t>{1, 3}));
+        for (size_t j = 0; j < 3; ++j) {
+            float expected = 0.0f;
+            for (size_t k = 0; k < n; ++k) {
+                expected += x.data[k] * weight.data[j * n + k];
+            }
+            EXPECT_FLOAT_EQ(y.data[j], expected);
+            EXPECT_FLOAT_EQ(simd.data[j], expected);
+            EXPECT_FLOAT_EQ(row.data[j], expected);
+        }
     }
 }
 

@@ -15,6 +15,7 @@
 enum class Mode {
     Naive,
     Threaded,
+    Simd,
 };
 
 constexpr Mode MATMUL_MODE = Mode::Threaded;
@@ -68,6 +69,7 @@ Tensor Matmul(const Tensor& a, const Tensor& b) {
         case Mode::Naive:
             return MatmulNaive(a, b);
         case Mode::Threaded:
+        case Mode::Simd:  // Matmul 的右矩阵按列访问，沿用线程实现。
             return MatmulThreaded(a, b);
         default:
             throw std::logic_error("Ops::未知的 Matmul 模式：mode: " + std::to_string(static_cast<int>(MATMUL_MODE)) +
@@ -124,6 +126,8 @@ Tensor Linear(const Tensor& x, const Tensor& weight) {
             return LinearNaive(x, weight);
         case Mode::Threaded:
             return LinearThreaded(x, weight);
+        case Mode::Simd:
+            return LinearSimd(x, weight);
         default:
             throw std::logic_error("Ops::未知的 Linear 模式：mode: " + std::to_string(static_cast<int>(LINEAR_MODE)) +
                                    "，x shape: " + ShapeToString(x) + "，weight shape: " + ShapeToString(weight) +
