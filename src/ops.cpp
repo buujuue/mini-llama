@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "matmul_optimized.h"
 #include "quant.h"
 #include "tensor.h"
 
@@ -16,7 +17,8 @@ enum class Mode {
     Threaded,
 };
 
-constexpr Mode MODE = Mode::Naive;
+constexpr Mode MATMUL_MODE = Mode::Threaded;
+constexpr Mode LINEAR_MODE = Mode::Threaded;
 
 static std::string ShapeToString(const Tensor& tensor) {
     std::string shape = "[";
@@ -62,14 +64,13 @@ Tensor Matmul(const Tensor& a, const Tensor& b) {
                                  std::to_string(a.GetShape()[1]) + "，b.shape[0]: " + std::to_string(b.GetShape()[0]) +
                                  "，a shape: " + ShapeToString(a) + "，b shape: " + ShapeToString(b) + "。");
     }
-    switch (MODE) {
+    switch (MATMUL_MODE) {
         case Mode::Naive:
             return MatmulNaive(a, b);
         case Mode::Threaded:
-            throw std::logic_error("Ops::MatmulThreaded 尚未实现：mode: Threaded，a shape: " + ShapeToString(a) +
-                                   "，b shape: " + ShapeToString(b) + "。");
+            return MatmulThreaded(a, b);
         default:
-            throw std::logic_error("Ops::未知的 Matmul 模式：mode: " + std::to_string(static_cast<int>(MODE)) +
+            throw std::logic_error("Ops::未知的 Matmul 模式：mode: " + std::to_string(static_cast<int>(MATMUL_MODE)) +
                                    "，a shape: " + ShapeToString(a) + "，b shape: " + ShapeToString(b) + "。");
     }
 }
@@ -118,14 +119,13 @@ Tensor Linear(const Tensor& x, const Tensor& weight) {
             "，x shape: " + ShapeToString(x) + "，weight shape: " + ShapeToString(weight) + "。");
     }
 
-    switch (MODE) {
+    switch (LINEAR_MODE) {
         case Mode::Naive:
             return LinearNaive(x, weight);
         case Mode::Threaded:
-            throw std::logic_error("Ops::LinearThreaded 尚未实现：mode: Threaded，x shape: " + ShapeToString(x) +
-                                   "，weight shape: " + ShapeToString(weight) + "。");
+            return LinearThreaded(x, weight);
         default:
-            throw std::logic_error("Ops::未知的 Linear 模式：mode: " + std::to_string(static_cast<int>(MODE)) +
+            throw std::logic_error("Ops::未知的 Linear 模式：mode: " + std::to_string(static_cast<int>(LINEAR_MODE)) +
                                    "，x shape: " + ShapeToString(x) + "，weight shape: " + ShapeToString(weight) +
                                    "。");
     }

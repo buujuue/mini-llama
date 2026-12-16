@@ -19,13 +19,36 @@ TEST_F(ThreadPoolTest, EmptyAndSmallRangesRunInline) {
     pool.ParallelFor(0, [](size_t, size_t) { FAIL(); });
     const auto caller = std::this_thread::get_id();
     int calls = 0;
-    pool.ParallelFor(47, [&](size_t begin, size_t end) {
+    pool.ParallelFor(31, [&](size_t begin, size_t end) {
         EXPECT_EQ(std::this_thread::get_id(), caller);
         EXPECT_EQ(begin, 0u);
-        EXPECT_EQ(end, 47u);
+        EXPECT_EQ(end, 31u);
         ++calls;
     });
     EXPECT_EQ(calls, 1);
+}
+
+TEST_F(ThreadPoolTest, UsesTwoChunksWhenThreeWouldBeTooSmall) {
+    const auto caller = std::this_thread::get_id();
+    for (size_t n : {32u, 47u}) {
+        SCOPED_TRACE(n);
+        const size_t split = (n + 1) / 2;
+        std::atomic<int> first{0}, second{0};
+        pool.ParallelFor(n, [&](size_t begin, size_t end) {
+            EXPECT_NE(std::this_thread::get_id(), caller);
+            if (begin == 0) {
+                EXPECT_EQ(end, split);
+                ++first;
+            } else {
+                EXPECT_EQ(begin, split);
+                EXPECT_EQ(end, n);
+                ++second;
+            }
+        });
+        EXPECT_EQ(first.load(), 1);
+        EXPECT_EQ(second.load(), 1);
+        EXPECT_EQ(pool.GetThreadCount(), 3u);
+    }
 }
 
 TEST_F(ThreadPoolTest, SplitsRemainderAndReusesWorkers) {
@@ -82,4 +105,18 @@ TEST_F(ThreadPoolTest, SharesInstanceAndKeepsWorkerCount) {
     EXPECT_NO_THROW(pool.Init(3));
     EXPECT_THROW(pool.Init(2), std::logic_error);
     EXPECT_EQ(pool.GetThreadCount(), 3u);
+}
+
+TEST_F(ThreadPoolTest, FreeFunctionsUseConfiguredPool) {
+    const auto caller = std::this_thread::get_id();
+    auto done = AddTask([caller] { EXPECT_NE(std::this_thread::get_id(), caller); });
+    done.get();
+    EXPECT_THROW(pool.Init(2), std::logic_error);
+
+    std::atomic<int> calls{0};
+    ParallelFor(48, [&](size_t begin, size_t end) {
+        EXPECT_EQ(end - begin, 16u);
+        ++calls;
+    });
+    EXPECT_EQ(calls.load(), 3);
 }

@@ -1,6 +1,8 @@
 #include "forward.h"
 #include <cstddef>
 
+#include "thread_pool.h"
+
 
 static void CheckForwardBatch(const Context& ctx, const Model& model, const Batch& batch){
     batch.check();
@@ -83,10 +85,13 @@ static Tensor AttentionForward(const Model& model, const Tensor& q, const Tensor
         Tensor attn_out({heads_num, head_dim}, 0.0f);
         const float scale = 1.0f / std::sqrt(static_cast<float>(head_dim));
 
-        for (size_t h = 0; h < heads_num; ++h) {
-            ComputeHead(q, h, pos, layer, kv_cache, heads_num, kv_heads_num,
-                        head_dim, scale, attn_out);
-        }
+        // KV cache 已写入，各查询头只读缓存，分别写入自己的输出行。
+        ParallelFor(heads_num, [&](size_t begin, size_t end) {
+            for (size_t h = begin; h < end; ++h) {
+                ComputeHead(q, h, pos, layer, kv_cache, heads_num, kv_heads_num,
+                            head_dim, scale, attn_out);
+            }
+        });
         return attn_out;
     }
 }

@@ -31,6 +31,7 @@ mini_llama/
 │   ├── backend.h                   # BackendConfig、后端名称解析/校验与执行说明；CUDA 接口仅保留签名
 │   ├── thread_pool.h               # ThreadPool 单例，通过 Instance 获取，Init 配置线程数，提供 AddTask 和 ParallelFor
 │   ├── ops.h                       # 六个 F32 基础算子及量化 Linear 重载、RoPE 辅助函数与形状约定
+│   ├── matmul_optimized.h          # MatmulThreaded 和 LinearThreaded 内部接口，输入形状由对应算子校验
 │   ├── model.h                     # ModelConfig、LayerWeights 与 Model 的 F32 权重结构
 │   ├── loader.h                    # ModelDescriptor、枚举元信息、ParseDescriptor 与 LoadModel 接口
 │   ├── gguf.h                      # GGUF v3 元数据/张量信息、GgufReader、InspectGguf、v2/v3 类型化元数据与原始张量读取接口
@@ -54,8 +55,9 @@ mini_llama/
 │   ├── quant.cpp                   # CPU Q8_0/Q4_0 按行量化、反量化及 Q8_0/Q4_0/Q4_1 单向量和批量线性计算
 │   ├── backend.cpp                 # CPU 后端解析/校验与执行说明；CUDA 查询接口抛出未实现异常
 │   ├── thread_pool.cpp             # 首次提交任务时启动工作线程、分配连续区间、等待本批任务及传播异常
-│   ├── ops.cpp                     # Matmul/Linear Naive 实现与量化权重分发，以及 RmsNorm、Softmax、SwiGlu、Rope
-│   ├── forward.cpp                 # 批次输入检查、CPU 注意力与 SwiGlu/FFN 前向；ForwardToken 为内部函数
+│   ├── ops.cpp                     # F32 Matmul 和 Linear 默认并行、量化权重分发，以及 RmsNorm、Softmax、SwiGlu、Rope
+│   ├── matmul_optimized.cpp        # 使用 ParallelFor 按输出行计算 Matmul，按输出特征计算 Linear
+│   ├── forward.cpp                 # 批次输入检查、按查询头并行的 CPU 注意力与 SwiGlu/FFN 前向；ForwardToken 为内部函数
 │   ├── sampler.cpp                 # 已接入静态库的贪心、温度与 Top-k 采样；Sample 按参数分派并校验输入
 │   ├── debug.cpp                   # 已接入静态库的 CPU prefill/decode 基准与诊断输出
 │   ├── chat.cpp                    # 已接入静态库的会话消息、token 历史、前缀缓存与累计统计；使用 ChatRole 枚举
@@ -104,7 +106,7 @@ mini_llama/
 │   ├── test_radix_tree.cpp         # RadixTree 的 8 项移植测试及 7 项补充测试，CTest 标签 radix_tree
 │   ├── test_batch.cpp              # 批次构造与下标查询的 4 项移植测试及 3 项补充测试，CTest 标签 batch
 │   ├── test_context.cpp            # Context 初始化与请求隔离的 2 项补充测试，CTest 标签 context
-│   ├── test_forward.cpp            # 24 项批次入口校验、CPU 前向、GQA 与 RoPE 测试；覆盖位置溢出与失败前状态保护，CTest 标签 forward
+│   ├── test_forward.cpp            # 25 项批次入口校验、CPU 前向、并行 GQA 与 RoPE 测试；覆盖位置溢出与失败前状态保护，CTest 标签 forward
 │   ├── cli_fixture.h               # 生成、聊天和 debug 测试共用的微型 F32 模型和标准流重定向
 │   ├── test_debug.cpp              # 调试输出、吞吐公式与 RunBenchmark 的生成、零预测和上下文边界测试，CTest 标签 debug
 │   ├── test_generate.cpp           # RunGenerate 的参数、生成、错误跟踪、逐步 logits 和线程参数测试，CTest 标签 generate

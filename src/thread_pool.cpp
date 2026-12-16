@@ -1,5 +1,6 @@
 #include "thread_pool.h"
 
+#include <algorithm>
 #include <exception>
 #include <stdexcept>
 #include <utility>
@@ -75,9 +76,10 @@ void ThreadPool::ParallelFor(size_t n, const std::function<void(size_t, size_t)>
     if (n == 0) return;
 
     constexpr size_t kMinChunk = 16;
-    const size_t count = GetThreadCount();
+    // 只调整本次提交的任务数，线程池大小保持不变。
+    const size_t count = std::min(GetThreadCount(), std::max(size_t{1}, n / kMinChunk));
     // 工作线程串行处理嵌套调用，避免所有线程都在等待子任务。
-    if (is_worker || count == 1 || n / count < kMinChunk) {
+    if (is_worker || count == 1) {
         fn(0, n);
         return;
     }

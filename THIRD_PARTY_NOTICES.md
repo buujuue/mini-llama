@@ -15,6 +15,9 @@ F16 转换与 Q8_0/Q4_0/Q4_1 解码公式适配自 `src/quant.cc`，加载后使
 `include/quantized_tensor.h` 的 `QuantizedTensor`、`BlockQ40`、`BlockQ41` 布局及对应测试适配自课程参考源码的
 `include/mini_llama/quantized_tensor.h` 和 `tests/gtest/test_quant.cc`。
 `src/ops.cpp` 中的量化 Linear 重载适配自课程的 `src/ops.cc`。
+`src/matmul_optimized.cpp` 中的 MatmulThreaded 和 LinearThreaded 适配自课程的 `src/matmul_optimized.cc`。
+`src/forward.cpp` 中按查询头并行计算注意力的逻辑适配自课程的 `src/forward.cc`。
+`test/test_ops.cpp` 中的矩阵乘法浮点对照测试适配自课程的 `tests/test_threaded_matmul.cc`。
 `test/test_gguf.cpp` 的基础场景移植自 `tests/gtest/test_gguf.cc`，
 `test/test_gguf_loader.cpp` 的完整加载、前向衔接与加载失败场景适配自 `tests/gtest/test_gguf_loader.cc`，
 自建模型字节布局参考 `tests/gguf_loader_fixture.h`。

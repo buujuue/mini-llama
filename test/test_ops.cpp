@@ -10,12 +10,13 @@
 #include <vector>
 
 #include "ops.h"
+#include "thread_pool.h"
 
 namespace {
 
-// 只通过公开接口测试算子；预期数值使用手算或已知数学结果的常量。
+// 只通过公开接口测试算子；预期数值使用手算、已知数学结果或串行计算。
 // 与课程参考实现一致：非法形状/空输入抛 runtime_error，RoPE 负位置抛 out_of_range。
-// 仅测试 src/ops.cpp 已实现的 Matmul、Linear、RmsNorm、Softmax、SwiGlu 和 Rope。
+// 仅测试已实现的 Matmul、Linear、RmsNorm、Softmax、SwiGlu 和 Rope。
 
 Tensor TensorWithValues(const std::vector<size_t>& shape,
                         std::initializer_list<float> values) {
@@ -65,6 +66,50 @@ TEST(OpsMatmulTest, MultipliesRectangularMatrices) {
     const Tensor b = TensorWithValues({3, 4}, {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12});
 
     ExpectTensorNear(Matmul(a, b), {2, 4}, {38, 44, 50, 56, 83, 98, 113, 128});
+}
+
+TEST(OpsMatmulTest, ComputesEveryRowAcrossUnevenChunks) {
+    // 每个线程至少分到 16 行，额外一行覆盖余数分配。
+    const size_t rows = 16 * ThreadPool::Instance()->GetThreadCount() + 1;
+    Tensor a({rows, 2});
+    for (size_t i = 0; i < rows; ++i) {
+        a.data[2 * i] = static_cast<float>(i);
+        a.data[2 * i + 1] = -2.0f;
+    }
+    const Tensor b = TensorWithValues({2, 3}, {1, -1, 2, 3, 4, -5});
+    const Tensor c = Matmul(a, b);
+    ASSERT_EQ(c.GetShape(), (std::vector<size_t>{rows, 3}));
+    for (size_t i = 0; i < rows; ++i) {
+        SCOPED_TRACE(i);
+        const float x = static_cast<float>(i);
+        EXPECT_FLOAT_EQ(c.data[3 * i], x - 6);
+        EXPECT_FLOAT_EQ(c.data[3 * i + 1], -x - 8);
+        EXPECT_FLOAT_EQ(c.data[3 * i + 2], 2 * x + 10);
+    }
+}
+
+TEST(OpsMatmulTest, MatchesSerialDotProductsForFractionalInputs) {
+    const size_t rows = 16 * ThreadPool::Instance()->GetThreadCount();
+    Tensor a({rows, 8});
+    Tensor b({8, 4});
+    for (size_t i = 0; i < a.size(); ++i) {
+        a.data[i] = static_cast<float>(i % 32) * 0.1f - 0.5f;
+    }
+    for (size_t i = 0; i < b.size(); ++i) {
+        b.data[i] = static_cast<float>(i) * 0.05f - 0.3f;
+    }
+
+    const Tensor c = Matmul(a, b);
+    ASSERT_EQ(c.GetShape(), (std::vector<size_t>{rows, 4}));
+    for (size_t i = 0; i < rows; ++i) {
+        for (size_t j = 0; j < 4; ++j) {
+            float expected = 0.0f;
+            for (size_t k = 0; k < 8; ++k) {
+                expected += a.At2D(i, k) * b.At2D(k, j);
+            }
+            EXPECT_NEAR(c.At2D(i, j), expected, 1e-6f) << "i=" << i << ", j=" << j;
+        }
+    }
 }
 
 TEST(OpsMatmulTest, IdentityPreservesInputValuesAndShape) {
@@ -256,6 +301,26 @@ TEST(OpsLinearTest, RowInputKeepsTwoDimensionalOutput) {
     const Tensor weight = TensorWithValues({2, 3}, {4, 5, 6, 7, 8, 9});
 
     ExpectTensorNear(Linear(x, weight), {1, 2}, {32, 50});
+}
+
+TEST(OpsLinearTest, ProjectsBothInputRanksAcrossUnevenChunks) {
+    const size_t outputs = 16 * ThreadPool::Instance()->GetThreadCount() + 1;
+    const Tensor x = TensorWithValues({3}, {0.5f, -2.0f, 1.25f});
+    Tensor weight({outputs, 3});
+    for (size_t j = 0; j < outputs; ++j) {
+        weight.At2D(j, 0) = static_cast<float>(j);
+        weight.At2D(j, 1) = static_cast<float>(j % 7);
+        weight.At2D(j, 2) = -1.0f;
+    }
+    const Tensor vector = Linear(x, weight);
+    const Tensor row = Linear(x.Reshape({1, 3}, "test"), weight);
+    ASSERT_EQ(vector.GetShape(), (std::vector<size_t>{outputs}));
+    ASSERT_EQ(row.GetShape(), (std::vector<size_t>{1, outputs}));
+    for (size_t j = 0; j < outputs; ++j) {
+        const float expected = 0.5f * j - 2.0f * (j % 7) - 1.25f;
+        EXPECT_FLOAT_EQ(vector.At1D(j), expected) << j;
+        EXPECT_FLOAT_EQ(row.At2D(0, j), expected) << j;
+    }
 }
 
 TEST(OpsLinearTest, SupportsSingleInputFeature) {

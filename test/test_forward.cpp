@@ -361,6 +361,29 @@ TEST(ForwardTest, AttentionSharesKvHeadAndAveragesEqualScores) {
     EXPECT_FLOAT_EQ(cache.ValuePtr(0, 2, 0)[0], 0.0f);
 }
 
+TEST(ForwardTest, ParallelAttentionMatchesSerialHeadsAcrossUnevenChunks) {
+    // 两个任务分别计算 17 和 16 个查询头，中间一组共享的 KV 头跨越任务边界。
+    ThreadPool::Instance()->Init(2);
+    constexpr size_t heads = 33;
+    constexpr size_t kv_heads = 3;
+    constexpr size_t dim = 2;
+    KvCache cache(1, 2, kv_heads, dim);
+    cache.Write(0, 0, FixedWeights({kv_heads, dim}, 1), FixedWeights({kv_heads, dim}, 2));
+    const Tensor query = FixedWeights({heads, dim}, 3);
+    const Tensor key = FixedWeights({kv_heads, dim}, 4);
+    const Tensor value = FixedWeights({kv_heads, dim}, 5);
+    const Tensor actual = AttentionForward(Model{}, query, key, value, 1, 0, cache,
+                                           heads, kv_heads, dim, BackendKind::Cpu);
+
+    Tensor expected({heads, dim});
+    const float scale = 1.0f / std::sqrt(static_cast<float>(dim));
+    for (size_t h = 0; h < heads; ++h) {
+        ComputeHead(query, h, 1, 0, cache, heads, kv_heads, dim, scale, expected);
+    }
+    EXPECT_EQ(actual.GetShape(), expected.GetShape());
+    EXPECT_EQ(actual.data, expected.data);
+}
+
 TEST(ForwardTest, SingleTokenBatchSupportsGroupedQueryAttention) {
     const Model model = MakeForwardModel(2, 1);
     Context ctx(model);

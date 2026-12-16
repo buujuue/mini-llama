@@ -14,6 +14,7 @@ add_library(mini_llama STATIC
     src/quant.cpp
     src/backend.cpp
     src/ops.cpp
+    src/matmul_optimized.cpp
     src/batch.cpp
     src/kv_cache.cpp
     src/forward.cpp

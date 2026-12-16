@@ -7,6 +7,7 @@
 #include <mutex>
 #include <queue>
 #include <thread>
+#include <utility>
 #include <vector>
 
 // 沿用 MyWebServer 的任务队列和条件变量。线程由池持有，退出时统一回收。
@@ -42,3 +43,14 @@ private:
     std::queue<std::packaged_task<void()>> tasks_;
     std::vector<std::thread> workers_;
 };
+
+// 直接向默认线程池提交无参任务，调用 get() 可等待完成并接收异常。
+template <typename F>
+std::future<void> AddTask(F&& fn) {
+    return ThreadPool::Instance()->AddTask(std::packaged_task<void()>(std::forward<F>(fn)));
+}
+
+// 使用默认线程池同步处理 [0, n)。
+inline void ParallelFor(std::size_t n, const std::function<void(std::size_t, std::size_t)>& fn) {
+    ThreadPool::Instance()->ParallelFor(n, fn);
+}
