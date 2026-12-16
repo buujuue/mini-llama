@@ -7,7 +7,9 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+find_package(Threads REQUIRED)
 add_library(mini_llama STATIC
+    src/thread_pool.cpp
     src/tensor.cpp
     src/quant.cpp
     src/backend.cpp
@@ -31,6 +33,7 @@ add_library(mini_llama STATIC
     src/tokenizer/gguf_tokenizer.cpp
 )
 
+target_link_libraries(mini_llama PUBLIC Threads::Threads)
 target_include_directories(mini_llama PUBLIC
     "${PROJECT_SOURCE_DIR}/include"
 )

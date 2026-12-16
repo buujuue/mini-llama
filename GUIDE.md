@@ -29,6 +29,7 @@ mini_llama/
 │   ├── quantized_tensor.h          # QuantizedTensor 权重容器、QuantType 与三种量化块布局
 │   ├── tool.h                      # RopeType 枚举与量化器、GGUF 加载器共用的 FP16 转 F32 函数
 │   ├── backend.h                   # BackendConfig、后端名称解析/校验与执行说明；CUDA 接口仅保留签名
+│   ├── thread_pool.h               # ThreadPool 构造时确定线程数，提供 GetThreadCount 和 ParallelFor
 │   ├── ops.h                       # 六个 F32 基础算子及量化 Linear 重载、RoPE 辅助函数与形状约定
 │   ├── model.h                     # ModelConfig、LayerWeights 与 Model 的 F32 权重结构
 │   ├── loader.h                    # ModelDescriptor、枚举元信息、ParseDescriptor 与 LoadModel 接口
@@ -52,6 +53,7 @@ mini_llama/
 │   ├── tensor.cpp                  # Tensor 实现与形状、索引检查
 │   ├── quant.cpp                   # CPU Q8_0/Q4_0 按行量化、反量化及 Q8_0/Q4_0/Q4_1 单向量和批量线性计算
 │   ├── backend.cpp                 # CPU 后端解析/校验与执行说明；CUDA 查询接口抛出未实现异常
+│   ├── thread_pool.cpp             # 首次提交任务时启动工作线程、分配连续区间、等待本批任务及传播异常
 │   ├── ops.cpp                     # Matmul/Linear Naive 实现与量化权重分发，以及 RmsNorm、Softmax、SwiGlu、Rope
 │   ├── forward.cpp                 # 批次输入检查、CPU 注意力与 SwiGlu/FFN 前向；ForwardToken 为内部函数
 │   ├── sampler.cpp                 # 已接入静态库的贪心、温度与 Top-k 采样；Sample 按参数分派并校验输入
@@ -80,8 +82,9 @@ mini_llama/
 │       ├── special_tokens.json     # BOS/EOS/UNK/PAD ID，缺省为 -1
 │       └── chat_template.txt      # GGUF 中存在时导出的原始模板
 ├── test/                          # GoogleTest 单元测试与 Python 脚本测试
-│   ├── CMakeLists.txt              # 下载 GoogleTest、构建二十二个测试程序、注册 CTest 并部署 MinGW 运行库
+│   ├── CMakeLists.txt              # 下载 GoogleTest、构建二十三个测试程序、注册 CTest 并部署 MinGW 运行库
 │   ├── test_tensor.cpp             # Tensor 访问、AssertShape、Reshape 移植与边界测试
+│   ├── test_thread_pool.cpp        # 默认与指定线程数、实例隔离、区间切分、线程复用、串行回退、嵌套调用与异常，CTest 标签 thread_pool
 │   ├── test_ops.cpp                # 六个已实现基础算子的数值、形状与边界验收，CTest 标签 ops
 │   ├── test_backend.cpp            # 后端名称解析、CPU 校验、执行说明及 CUDA 接口抛错测试，CTest 标签 backend
 │   ├── test_sampler.cpp            # Sample 分派、Top-k 范围、并列、种子、温度权重与输入边界的 21 项测试，CTest 标签 sampler

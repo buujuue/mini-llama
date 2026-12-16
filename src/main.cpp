@@ -15,7 +15,6 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
-#include <thread>
 #include <vector>
 #include "backend.h"
 #include "batch.h"
@@ -32,6 +31,7 @@
 #include "sampler.h"
 #include "tensor.h"
 #include "terminal.h"
+#include "thread_pool.h"
 #include "tokenizer.h"
 
 static void DumpLogits(const Tensor& logits, const std::string& dump_path, int step) {
@@ -347,6 +347,7 @@ static void PrintGenerateUsage(const char* prog) {
         << "  --seed <S>           Random seed for reproducible sampling "
            "(default: 0 = random)\n"
         << "  --tokenizer <path>   Path to vocab.json tokenizer file\n"
+        << "  --threads <n>        Thread count (default: 0 = auto)\n"
         << "  --backend cpu        Execution backend (default: cpu; cuda is "
            "not implemented)\n"
         << "  -h, --help           Show this help\n";
@@ -370,21 +371,6 @@ static void PrintBackendInfo(const BackendConfig& config) {
     }
     // 执行后端
     std::cout << BackendExecutionNote(config) << "\n";
-}
-
-// 线程数只做配置保存；并行执行尚未接入，算子仍按单线程 CPU 路径运行。
-static int g_thread_count = 0;
-
-static void SetThreadCount(int n) {
-    g_thread_count = n > 0 ? n : 0;
-}
-
-static int GetThreadCount() {
-    if (g_thread_count > 0) {
-        return g_thread_count;
-    }
-    const unsigned int hardware = std::thread::hardware_concurrency();
-    return hardware > 0 ? static_cast<int>(hardware) : 4;
 }
 
 // CUDA 权重上传尚未接入：CPU 路径直接通过，CUDA 路径抛未实现异常。
@@ -612,11 +598,10 @@ static int RunGenerate(int argc, char** argv) {
         std::cout << tokens[i];
     }
     std::cout << "]\n";
-    // 线程数
-    SetThreadCount(n_threads);
+    ThreadPool thread_pool(n_threads);
     std::cout << "sampling: temperature=" << temperature << ", top_k=" << top_k << ", seed=" << seed << "\n";
     std::cout << "quant: " << QuantModeToString(quant_mode) << "\n";
-    std::cout << "threads: " << GetThreadCount() << "\n\n";
+    std::cout << "threads: " << thread_pool.GetThreadCount() << "\n\n";
     if (backend_config.kind == BackendKind::Cuda) {
         PrintCudaExecutionSummary(model);
         std::cout << "\n";
