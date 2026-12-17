@@ -14,11 +14,39 @@
 
 #include "tool.h"
 
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+#include <arm_neon.h>
+#define MINI_LLAMA_USE_NEON 1
+#endif
+
 namespace {
 
 constexpr float kMaxQ80Value = 127.0f;
 constexpr float kMaxQ40Value = 7.0f;  // q=15 -> 15-8=7
 constexpr int kQ40ZeroPoint = 8;
+
+#ifdef MINI_LLAMA_USE_NEON
+// Q8_0 和已减去零点的 Q4_0 都按有符号整数扩展，再乘块缩放因子。
+inline float32x4_t Accumulate8(float32x4_t sum, const float* x, int8x8_t q, float scale) {
+    const int16x8_t wide = vmovl_s8(q);
+    const float32x4_t lo = vcvtq_f32_s32(vmovl_s16(vget_low_s16(wide)));
+    const float32x4_t hi = vcvtq_f32_s32(vmovl_s16(vget_high_s16(wide)));
+    sum = vmlaq_f32(sum, vld1q_f32(x), vmulq_n_f32(lo, scale));
+    return vmlaq_f32(sum, vld1q_f32(x + 4), vmulq_n_f32(hi, scale));
+}
+
+inline float32x4_t AccumulateQ40Half(float32x4_t sum, const float* x, uint8x16_t nibbles,
+                                    float scale) {
+    const int8x16_t q = vsubq_s8(vreinterpretq_s8_u8(nibbles), vdupq_n_s8(kQ40ZeroPoint));
+    sum = Accumulate8(sum, x, vget_low_s8(q), scale);
+    return Accumulate8(sum, x + 8, vget_high_s8(q), scale);
+}
+
+inline float HorizontalSum(float32x4_t sum) {
+    const float32x2_t pair = vadd_f32(vget_low_f32(sum), vget_high_f32(sum));
+    return vget_lane_f32(vpadd_f32(pair, pair), 0);
+}
+#endif
 
 std::size_t Q80BlocksPerRow(std::size_t row_size) {
     return (row_size - 1) / Q80_BLOCK_SIZE + 1;
@@ -198,17 +226,30 @@ Tensor LinearQ80(const Tensor& x, const std::vector<BlockQ80>& weight,
         for (std::size_t out = 0; out < out_features; ++out) {
             const BlockQ80* weight_row = weight.data() + out * row_blocks;
             float sum = 0.0f;
+#ifdef MINI_LLAMA_USE_NEON
+            float32x4_t sum_vec = vdupq_n_f32(0.0f);
+#endif
             for (std::size_t row_block = 0; row_block < row_blocks; ++row_block) {
                 const BlockQ80& block = weight_row[row_block];
                 const float scale = fp16::ToFloat(block.d);
                 const std::size_t block_offset = row_block * Q80_BLOCK_SIZE;
                 const std::size_t block_len = std::min<std::size_t>(
                     Q80_BLOCK_SIZE, in_features - block_offset);
-                for (std::size_t i = 0; i < block_len; ++i) {
+                std::size_t i = 0;
+#ifdef MINI_LLAMA_USE_NEON
+                for (; i + 8 <= block_len; i += 8) {
+                    sum_vec = Accumulate8(sum_vec, x_row + block_offset + i,
+                                          vld1_s8(block.qs + i), scale);
+                }
+#endif
+                for (; i < block_len; ++i) {
                     const float w = scale * static_cast<float>(block.qs[i]);
                     sum += x_row[block_offset + i] * w;
                 }
             }
+#ifdef MINI_LLAMA_USE_NEON
+            sum += HorizontalSum(sum_vec);
+#endif
             output_row[out] = sum;
         }
     }
@@ -348,6 +389,9 @@ static Tensor LinearQ4(const Tensor& x, const std::vector<Block>& weight,
         for (std::size_t out = 0; out < out_features; ++out) {
             const Block* weight_row = weight.data() + out * row_blocks;
             float sum = 0.0f;
+#ifdef MINI_LLAMA_USE_NEON
+            float32x4_t sum_vec = vdupq_n_f32(0.0f);
+#endif
             for (std::size_t row_block = 0; row_block < row_blocks; ++row_block) {
                 const Block& block = weight_row[row_block];
                 const float scale = fp16::ToFloat(block.d);
@@ -358,12 +402,36 @@ static Tensor LinearQ4(const Tensor& x, const std::vector<Block>& weight,
                 const std::size_t block_offset = row_block * Q40_BLOCK_SIZE;
                 const std::size_t block_len = std::min<std::size_t>(
                     Q40_BLOCK_SIZE, in_features - block_offset);
-                for (std::size_t i = 0; i < block_len; ++i) {
+                std::size_t i = 0;
+#ifdef MINI_LLAMA_USE_NEON
+                if constexpr (std::is_same_v<Block, BlockQ40>) {
+                    // 每个字节的低、高四位分别对应前、后 16 个输入，残缺半块走标量。
+                    static_assert(Q40_BLOCK_SIZE == 32);
+                    if (block_len >= 16) {
+                        const uint8x16_t packed = vld1q_u8(block.qs);
+                        const uint8x16_t low = vandq_u8(packed, vdupq_n_u8(0x0f));
+                        const float* x_block = x_row + block_offset;
+                        sum_vec = AccumulateQ40Half(sum_vec, x_block, low, scale);
+                        i = 16;
+                        if (block_len == 32) {
+                            const uint8x16_t high = vshrq_n_u8(packed, 4);
+                            sum_vec = AccumulateQ40Half(sum_vec, x_block + 16, high, scale);
+                            i = 32;
+                        }
+                    }
+                }
+#endif
+                for (; i < block_len; ++i) {
                     constexpr int zero_point = std::is_same_v<Block, BlockQ41> ? 0 : kQ40ZeroPoint;
                     const float w = scale * (Q4Value(block.qs, i) - zero_point) + minimum;
                     sum += x_row[block_offset + i] * w;
                 }
             }
+#ifdef MINI_LLAMA_USE_NEON
+            if constexpr (std::is_same_v<Block, BlockQ40>) {
+                sum += HorizontalSum(sum_vec);
+            }
+#endif
             output_row[out] = sum;
         }
     }

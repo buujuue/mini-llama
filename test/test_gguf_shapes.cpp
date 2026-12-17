@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <numeric>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -315,6 +316,45 @@ TEST(Q80DequantizeTest, ValidatesShapeAndBlockCount) {
     EXPECT_THROW(DequantizeFromQ80(blocks, {2, std::numeric_limits<size_t>::max()}),
                  std::runtime_error);
     EXPECT_THROW(DequantizeFromQ80(blocks, {2, 1}), std::runtime_error);
+}
+
+TEST(QuantizedLinearTest, MatchesDequantizedWeightsAtVectorAndBlockBoundaries) {
+    for (size_t width : {7, 8, 9, 15, 16, 17, 31, 32, 33, 47, 48, 49, 64}) {
+        SCOPED_TRACE(width);
+        Tensor x({2, width});
+        for (size_t i = 0; i < x.size(); ++i) {
+            x.data[i] = static_cast<float>(i % 11) - 5.0f;
+        }
+
+        const std::vector<size_t> shape{3, width};
+        const size_t count = shape[0] * ((width + 31) / 32);
+        std::vector<BlockQ80> q8(count);
+        std::vector<BlockQ40> q4(count);
+        for (size_t b = 0; b < count; ++b) {
+            // 交替使用 0.5 和 -2，尾块的无效位置也写入数据。
+            q8[b].d = q4[b].d = b % 2 == 0 ? 0x3800u : 0xc000u;
+            for (size_t i = 0; i < Q80_BLOCK_SIZE; ++i) {
+                q8[b].qs[i] = static_cast<int8_t>(static_cast<int>((37 * i + b) % 256) - 128);
+            }
+            for (size_t i = 0; i < Q40_BLOCK_SIZE / 2; ++i) {
+                q4[b].qs[i] = static_cast<uint8_t>(i | (((5 * i + b) % 16) << 4));
+            }
+        }
+
+        const auto check = [&](const Tensor& actual, const Tensor& dense) {
+            ASSERT_EQ(actual.GetShape(), (std::vector<size_t>{2, 3}));
+            for (size_t row = 0; row < 2; ++row) {
+                const float* input = x.data.data() + row * width;
+                for (size_t out = 0; out < shape[0]; ++out) {
+                    const float* weight = dense.data.data() + out * width;
+                    const float expected = std::inner_product(input, input + width, weight, 0.0f);
+                    EXPECT_EQ(actual.data[row * shape[0] + out], expected);
+                }
+            }
+        };
+        check(LinearQ80(x, q8, shape), DequantizeFromQ80(q8, shape));
+        check(LinearQ40(x, q4, shape), DequantizeFromQ40(q4, shape));
+    }
 }
 
 TEST(Q80LinearTest, ComputesSingleAndBatchedDotProducts) {
