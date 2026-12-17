@@ -9,7 +9,7 @@ mini_llama/
 ├── README.md                      # 项目简介
 ├── CONTRIBUTING.md                # 项目提交规范、验证要求与 PR 审核流程
 ├── THIRD_PARTY_NOTICES.md          # 课程移植模块、debug 及相关测试的 MIT 许可
-├── CMakeLists.txt                 # C++17 静态库、mini-llama 命令行程序与 CTest 入口
+├── CMakeLists.txt                 # C++17 静态库、mini-llama 命令行程序、golden-logits CTest 与 Windows 运行库部署
 ├── .gitignore                     # 本地资料、配置和产物的忽略规则
 ├── .vscode/                       # Git 忽略：本地 VSCode 配置
 │   ├── settings.json              # CMake 按系统构建并同步编译数据库；clangd 在数据库生成前使用 include/ 与 C++17 备用参数
@@ -75,9 +75,14 @@ mini_llama/
 │       ├── json_vocab_tokenizer.cpp # JSON 词表加载、最长匹配编码、解码与 ASCII 回退工厂
 │       ├── bpe_tokenizer.cpp       # BPE 加载、字节映射、合并、特殊 token、解码与工厂
 │       └── gguf_tokenizer.cpp      # 直接读取 GGUF 词表、合并规则、控制 token 与 BOS/EOS/UNK，复用课程字节级 BPE 行为
-├── scripts/                       # Python 标准库离线工具
+├── scripts/                       # Python 参考实现、对齐与离线工具
+│   ├── reference_forward.py       # NumPy 朴素前向参考实现，逐 token 计算 logits
+│   ├── make_golden.py             # 生成 Python 参考 logits 与 greedy token 序列
+│   ├── compare_logits.py          # 比较 C++/Python 逐步 logits、top-1 与生成 token
+│   ├── test_golden.py             # golden-logits 一键回归脚本，串联 dump/生成/比较
 │   └── export_gguf_tokenizer.py    # GGUF v2/v3 tokenizer metadata → vocab/merges/special_tokens/chat_template
 ├── models/                        # Git 忽略：本地模型及导出数据
+│   ├── tiny/                      # golden-logits 使用的微型 F32 模型（model.json/model.bin/vocab.json 等）
 │   └── chat/                      # 默认 tokenizer 导出目录，不复制 GGUF 模型权重
 │       ├── vocab.json             # token 字符串到 ID 的 BPE 词表
 │       ├── merges.txt             # 按 merge rank 排列的合并规则
@@ -155,6 +160,7 @@ mini_llama/
 │   │   └── ctest-results.xml      # 本次全量测试的 JUnit 报告
 │   ├── windows-no-tests/           # 验证 BUILD_TESTING=OFF 的纯库构建
 │   └── .npm-cache/                # 文档检索工具的本地缓存
+├── artifacts/                     # Git 忽略：golden-logits 手动验证输出（logits_step*.bin、python_logits_step*.bin、token 文本）
 ├── compile_commands.json          # Git 忽略：编译命令数据库
 ├── .cache/                        # Git 忽略：工具缓存
 ├── __pycache__/                   # Git 忽略：各级目录下的 Python 字节码缓存

@@ -2,6 +2,7 @@
 /references/
 /build/
 /models/
+/artifacts/
 /compile_commands.json
 __pycache__/
 .vscode
