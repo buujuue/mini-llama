@@ -8,14 +8,18 @@
 #include <string>
 #include <vector>
 
+#include "matmul_optimized.h"
+#include "quant.h"
 #include "tensor.h"
 
 enum class Mode {
     Naive,
     Threaded,
+    Simd,
 };
 
-constexpr Mode MODE = Mode::Naive;
+constexpr Mode MATMUL_MODE = Mode::Threaded;
+constexpr Mode LINEAR_MODE = Mode::Threaded;
 
 static std::string ShapeToString(const Tensor& tensor) {
     std::string shape = "[";
@@ -61,14 +65,14 @@ Tensor Matmul(const Tensor& a, const Tensor& b) {
                                  std::to_string(a.GetShape()[1]) + "，b.shape[0]: " + std::to_string(b.GetShape()[0]) +
                                  "，a shape: " + ShapeToString(a) + "，b shape: " + ShapeToString(b) + "。");
     }
-    switch (MODE) {
+    switch (MATMUL_MODE) {
         case Mode::Naive:
             return MatmulNaive(a, b);
         case Mode::Threaded:
-            throw std::logic_error("Ops::MatmulThreaded 尚未实现：mode: Threaded，a shape: " + ShapeToString(a) +
-                                   "，b shape: " + ShapeToString(b) + "。");
+        case Mode::Simd:  // Matmul 的右矩阵按列访问，沿用线程实现。
+            return MatmulThreaded(a, b);
         default:
-            throw std::logic_error("Ops::未知的 Matmul 模式：mode: " + std::to_string(static_cast<int>(MODE)) +
+            throw std::logic_error("Ops::未知的 Matmul 模式：mode: " + std::to_string(static_cast<int>(MATMUL_MODE)) +
                                    "，a shape: " + ShapeToString(a) + "，b shape: " + ShapeToString(b) + "。");
     }
 }
@@ -117,17 +121,39 @@ Tensor Linear(const Tensor& x, const Tensor& weight) {
             "，x shape: " + ShapeToString(x) + "，weight shape: " + ShapeToString(weight) + "。");
     }
 
-    switch (MODE) {
+    switch (LINEAR_MODE) {
         case Mode::Naive:
             return LinearNaive(x, weight);
         case Mode::Threaded:
-            throw std::logic_error("Ops::LinearThreaded 尚未实现：mode: Threaded，x shape: " + ShapeToString(x) +
-                                   "，weight shape: " + ShapeToString(weight) + "。");
+            return LinearThreaded(x, weight);
+        case Mode::Simd:
+            return LinearSimd(x, weight);
         default:
-            throw std::logic_error("Ops::未知的 Linear 模式：mode: " + std::to_string(static_cast<int>(MODE)) +
+            throw std::logic_error("Ops::未知的 Linear 模式：mode: " + std::to_string(static_cast<int>(LINEAR_MODE)) +
                                    "，x shape: " + ShapeToString(x) + "，weight shape: " + ShapeToString(weight) +
                                    "。");
     }
+}
+
+Tensor Linear(const Tensor& x, const QuantizedTensor& weight) {
+    switch (weight.type) {
+        case QuantType::F32: {
+            if (weight.f32_data.size() != Tensor::CheckNumel(weight.shape) ||
+                x.size() != Tensor::CheckNumel(x.GetShape())) {
+                throw std::runtime_error("Ops::Linear F32 数据长度与形状不匹配");
+            }
+            Tensor dense(weight.shape);
+            dense.data = weight.f32_data;
+            return Linear(x, dense);
+        }
+        case QuantType::Q80:
+            return LinearQ80(x, weight.q8_0_data, weight.shape);
+        case QuantType::Q40:
+            return LinearQ40(x, weight.q4_0_data, weight.shape);
+        case QuantType::Q41:
+            return LinearQ41(x, weight.q4_1_data, weight.shape);
+    }
+    throw std::runtime_error("Ops::Linear 未知的量化类型");
 }
 
 Tensor RmsNorm(const Tensor& x, const Tensor& weight, float eps) {

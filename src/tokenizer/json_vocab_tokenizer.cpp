@@ -41,7 +41,7 @@ static std::string JsonErrorContext(const std::string& content, std::size_t pos)
 }
 
 
-JsonVocabTokenizor::JsonVocabTokenizor(const std::string& vocab_path) try {
+JsonVocabTokenizer::JsonVocabTokenizer(const std::string& vocab_path) try {
     std::ifstream f(vocab_path);
     if (!f.is_open()) {
         throw std::runtime_error("无法打开词表文件：要求文件存在且可读。");
@@ -185,11 +185,11 @@ JsonVocabTokenizor::JsonVocabTokenizor(const std::string& vocab_path) try {
     std::sort(content_to_id_.begin(), content_to_id_.end(),
               [](const auto& a, const auto& b) { return a.content.size() > b.content.size(); });
 } catch (const std::runtime_error& error) {
-    throw std::runtime_error("[JsonVocabTokenizor] 加载词表失败：vocab_path: \"" + vocab_path +
+    throw std::runtime_error("[JsonVocabTokenizer] 加载词表失败：vocab_path: \"" + vocab_path +
                              "\"，" + error.what());
 }
 
-std::vector<int> JsonVocabTokenizor::Encode(const std::string& text) const {
+std::vector<int> JsonVocabTokenizer::Encode(const std::string& text) const {
     std::vector<int> tokens{bos_id_};
     std::size_t pos = 0;
     while (pos < text.size()) {
@@ -213,14 +213,14 @@ std::vector<int> JsonVocabTokenizor::Encode(const std::string& text) const {
     return tokens;
 }
 
-std::string JsonVocabTokenizor::DecodeToken(int token) const {
+std::string JsonVocabTokenizer::DecodeToken(int token) const {
     if (token < 0 || static_cast<std::size_t>(token) >= id_to_content_.size()) {
         return "<unk>";
     }
     return id_to_content_[token].content;
 }
 
-std::string JsonVocabTokenizor::Decode(const std::vector<int>& tokens) const {
+std::string JsonVocabTokenizer::Decode(const std::vector<int>& tokens) const {
     std::string result;
     for (int token : tokens) {
         result += DecodeToken(token);
@@ -228,7 +228,7 @@ std::string JsonVocabTokenizor::Decode(const std::vector<int>& tokens) const {
     return result;
 }
 
-std::string JsonVocabTokenizor::ParseJsonString(const std::string& content, std::size_t& pos) {
+std::string JsonVocabTokenizer::ParseJsonString(const std::string& content, std::size_t& pos) {
     const std::size_t start = pos;
     while (pos < content.size() && content[pos] != '"') {
         ++pos;
@@ -289,7 +289,7 @@ std::string JsonVocabTokenizor::ParseJsonString(const std::string& content, std:
     return result;
 }
 
-std::string JsonVocabTokenizor::Trim(const std::string& s) {
+std::string JsonVocabTokenizer::Trim(const std::string& s) {
     size_t start = s.find_first_not_of(" \t\n\r");
     if (start == std::string::npos) {
         return "";
@@ -298,7 +298,7 @@ std::string JsonVocabTokenizor::Trim(const std::string& s) {
     return s.substr(start, end - start + 1);
 }
 
-int JsonVocabTokenizor::ParseJsonInt(const std::string& content, std::size_t& pos) {
+int JsonVocabTokenizer::ParseJsonInt(const std::string& content, std::size_t& pos) {
     while (pos < content.size() && !std::isdigit(static_cast<unsigned char>(content[pos])) && content[pos] != '-') {
         ++pos;
     }
@@ -326,7 +326,7 @@ int JsonVocabTokenizor::ParseJsonInt(const std::string& content, std::size_t& po
     }
 }
 
-bool JsonVocabTokenizor::ParseJsonBool(const std::string& content, std::size_t& pos) {
+bool JsonVocabTokenizer::ParseJsonBool(const std::string& content, std::size_t& pos) {
     if (content.substr(pos, 4) == "true") {
         pos += 4;
         return true;

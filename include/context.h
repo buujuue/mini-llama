@@ -4,13 +4,13 @@
 #include <vector>
 #include "model.h"
 #include "kv_cache.h"
-#include "tool.h"
+#include "backend.h"
 
 struct Context{
     explicit Context(const Model& model, BackendKind backend_kind = BackendKind::Cpu)
         : model_ptr(&model), backend_kind(backend_kind) {
-        const auto& c = model_ptr->config;
-        kv_cache = KvCache(c.layers_num, c.max_seq_len, c.kv_heads_num, c.head_dim);
+        const auto& config = model_ptr->config;
+        kv_cache = KvCache(config.layers_num, config.max_seq_len, config.kv_heads_num, config.head_dim);
     }
     const Model* model_ptr = nullptr;
     BackendKind backend_kind = BackendKind::Cpu;

@@ -9,13 +9,15 @@
 #include <string>
 #include <vector>
 
+#include "matmul_optimized.h"
 #include "ops.h"
+#include "thread_pool.h"
 
 namespace {
 
-// 只通过公开接口测试算子；预期数值使用手算或已知数学结果的常量。
+// 算子测试以公开接口为主，单独验证 LinearSimd；预期数值使用手算、已知数学结果或串行计算。
 // 与课程参考实现一致：非法形状/空输入抛 runtime_error，RoPE 负位置抛 out_of_range。
-// 仅测试 src/ops.cpp 已实现的 Matmul、Linear、RmsNorm、Softmax、SwiGlu 和 Rope。
+// 仅测试已实现的 Matmul、Linear、RmsNorm、Softmax、SwiGlu 和 Rope。
 
 Tensor TensorWithValues(const std::vector<size_t>& shape,
                         std::initializer_list<float> values) {
@@ -65,6 +67,50 @@ TEST(OpsMatmulTest, MultipliesRectangularMatrices) {
     const Tensor b = TensorWithValues({3, 4}, {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12});
 
     ExpectTensorNear(Matmul(a, b), {2, 4}, {38, 44, 50, 56, 83, 98, 113, 128});
+}
+
+TEST(OpsMatmulTest, ComputesEveryRowAcrossUnevenChunks) {
+    // 每个线程至少分到 16 行，额外一行覆盖余数分配。
+    const size_t rows = 16 * ThreadPool::Instance()->GetThreadCount() + 1;
+    Tensor a({rows, 2});
+    for (size_t i = 0; i < rows; ++i) {
+        a.data[2 * i] = static_cast<float>(i);
+        a.data[2 * i + 1] = -2.0f;
+    }
+    const Tensor b = TensorWithValues({2, 3}, {1, -1, 2, 3, 4, -5});
+    const Tensor c = Matmul(a, b);
+    ASSERT_EQ(c.GetShape(), (std::vector<size_t>{rows, 3}));
+    for (size_t i = 0; i < rows; ++i) {
+        SCOPED_TRACE(i);
+        const float x = static_cast<float>(i);
+        EXPECT_FLOAT_EQ(c.data[3 * i], x - 6);
+        EXPECT_FLOAT_EQ(c.data[3 * i + 1], -x - 8);
+        EXPECT_FLOAT_EQ(c.data[3 * i + 2], 2 * x + 10);
+    }
+}
+
+TEST(OpsMatmulTest, MatchesSerialDotProductsForFractionalInputs) {
+    const size_t rows = 16 * ThreadPool::Instance()->GetThreadCount();
+    Tensor a({rows, 8});
+    Tensor b({8, 4});
+    for (size_t i = 0; i < a.size(); ++i) {
+        a.data[i] = static_cast<float>(i % 32) * 0.1f - 0.5f;
+    }
+    for (size_t i = 0; i < b.size(); ++i) {
+        b.data[i] = static_cast<float>(i) * 0.05f - 0.3f;
+    }
+
+    const Tensor c = Matmul(a, b);
+    ASSERT_EQ(c.GetShape(), (std::vector<size_t>{rows, 4}));
+    for (size_t i = 0; i < rows; ++i) {
+        for (size_t j = 0; j < 4; ++j) {
+            float expected = 0.0f;
+            for (size_t k = 0; k < 8; ++k) {
+                expected += a.At2D(i, k) * b.At2D(k, j);
+            }
+            EXPECT_NEAR(c.At2D(i, j), expected, 1e-6f) << "i=" << i << ", j=" << j;
+        }
+    }
 }
 
 TEST(OpsMatmulTest, IdentityPreservesInputValuesAndShape) {
@@ -199,6 +245,50 @@ TEST(OpsMatmulTest, RejectsMismatchedInnerDimensionDespiteEqualElementCounts) {
                              "a shape: [2, 3]", "b shape: [2, 3]"});
 }
 
+TEST(OpsQuantizedLinearTest, DispatchesF32AndChecksStorage) {
+    QuantizedTensor weight;
+    weight.shape = {2, 2};
+    weight.f32_data = {1, 2, 3, -1};
+    const Tensor x = TensorWithValues({1, 2}, {2, 3});
+    ExpectTensorNear(Linear(x, weight), {1, 2}, {8, 3});
+    weight.f32_data.pop_back();
+    EXPECT_THROW(Linear(x, weight), std::runtime_error);
+}
+
+TEST(OpsQuantizedLinearTest, DispatchesQ80AndQ40) {
+    const Tensor x = TensorWithValues({2}, {2, 3});
+    QuantizedTensor weight;
+    weight.shape = {1, 2};
+    weight.type = QuantType::Q80;
+    weight.q8_0_data = {{0x3c00, {-1, 3}}}; // d = 1
+    ExpectTensorNear(Linear(x, weight), {1}, {7});
+
+    weight.type = QuantType::Q40;
+    weight.q4_0_data = {{0x3800, {10, 6}}}; // d = 0.5，权重为 [1, -1]
+    ExpectTensorNear(Linear(x, weight), {1}, {-1});
+}
+
+TEST(OpsQuantizedLinearTest, Q41AppliesOffsetAndDecodesBothNibblesAndTail) {
+    QuantizedTensor weight;
+    weight.type = QuantType::Q41;
+    weight.shape = {1, 33};
+    // 第一块 d = 0.5，m = -1，索引 0 和 16 对应 0.5 和 2。尾块首值为 5。
+    weight.q4_1_data = {{0x3800, 0xbc00, {0x63}}, {0x3c00, 0x3c00, {4}}};
+    Tensor x({2, 33});
+    x.At2D(0, 0) = 2;
+    x.At2D(0, 16) = 3;
+    x.At2D(1, 32) = -2;
+    ExpectTensorNear(Linear(x, weight), {2, 1}, {7, -10});
+    weight.q4_1_data.pop_back();
+    EXPECT_THROW(Linear(x, weight), std::runtime_error);
+}
+
+TEST(OpsQuantizedLinearTest, RejectsUnknownType) {
+    QuantizedTensor weight;
+    weight.type = static_cast<QuantType>(99);
+    EXPECT_THROW(Linear(Tensor({1}), weight), std::runtime_error);
+}
+
 // Linear：权重按 [out_features, in_features] 存放，不要求方阵。
 TEST(OpsLinearTest, VectorInputProducesVectorProjection) {
     const Tensor x = TensorWithValues({3}, {1, 2, 3});
@@ -212,6 +302,54 @@ TEST(OpsLinearTest, RowInputKeepsTwoDimensionalOutput) {
     const Tensor weight = TensorWithValues({2, 3}, {4, 5, 6, 7, 8, 9});
 
     ExpectTensorNear(Linear(x, weight), {1, 2}, {32, 50});
+}
+
+TEST(OpsLinearTest, ProjectsBothInputRanksAcrossUnevenChunks) {
+    const size_t outputs = 16 * ThreadPool::Instance()->GetThreadCount() + 1;
+    const Tensor x = TensorWithValues({3}, {0.5f, -2.0f, 1.25f});
+    Tensor weight({outputs, 3});
+    for (size_t j = 0; j < outputs; ++j) {
+        weight.At2D(j, 0) = static_cast<float>(j);
+        weight.At2D(j, 1) = static_cast<float>(j % 7);
+        weight.At2D(j, 2) = -1.0f;
+    }
+    const Tensor vector = Linear(x, weight);
+    const Tensor row = Linear(x.Reshape({1, 3}, "test"), weight);
+    ASSERT_EQ(vector.GetShape(), (std::vector<size_t>{outputs}));
+    ASSERT_EQ(row.GetShape(), (std::vector<size_t>{1, outputs}));
+    for (size_t j = 0; j < outputs; ++j) {
+        const float expected = 0.5f * j - 2.0f * (j % 7) - 1.25f;
+        EXPECT_FLOAT_EQ(vector.At1D(j), expected) << j;
+        EXPECT_FLOAT_EQ(row.At2D(0, j), expected) << j;
+    }
+}
+
+TEST(OpsLinearTest, MatchesSerialDotAcrossSimdWidthsAndTails) {
+    for (size_t n = 1; n <= 19; ++n) {
+        SCOPED_TRACE(n);
+        Tensor x({n});
+        Tensor weight({3, n});
+        for (size_t k = 0; k < n; ++k) {
+            x.data[k] = (static_cast<int>(k % 7) - 3) * 0.25f;
+        }
+        for (size_t i = 0; i < weight.size(); ++i) {
+            weight.data[i] = (static_cast<int>(i % 11) - 5) * 0.125f;
+        }
+        const Tensor y = Linear(x, weight);
+        const Tensor simd = LinearSimd(x, weight);
+        const Tensor row = LinearSimd(x.Reshape({1, n}, "test"), weight);
+        ASSERT_EQ(simd.GetShape(), std::vector<size_t>{3});
+        ASSERT_EQ(row.GetShape(), (std::vector<size_t>{1, 3}));
+        for (size_t j = 0; j < 3; ++j) {
+            float expected = 0.0f;
+            for (size_t k = 0; k < n; ++k) {
+                expected += x.data[k] * weight.data[j * n + k];
+            }
+            EXPECT_FLOAT_EQ(y.data[j], expected);
+            EXPECT_FLOAT_EQ(simd.data[j], expected);
+            EXPECT_FLOAT_EQ(row.data[j], expected);
+        }
+    }
 }
 
 TEST(OpsLinearTest, SupportsSingleInputFeature) {

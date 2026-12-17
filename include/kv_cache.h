@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <vector>
 #include "tensor.h"
 
 
@@ -14,6 +15,9 @@ public:
 
     const float* KeyPtr(int layer, int pos, int kv_head) const;
     const float* ValuePtr(int layer, int pos, int kv_head) const;
+
+    // K 和 V 共用 [layers, max_seq_len, kv_heads, head_dim] 布局。
+    const std::vector<size_t>& GetShape() const noexcept { return keys_.GetShape(); }
 
 private:
     Tensor keys_;

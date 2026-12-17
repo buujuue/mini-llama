@@ -4,12 +4,12 @@
 #include <iostream>
 #include <sstream>
 
-void Terminal::PrintUserPrompt() const {
+void TerminalPrintUserPrompt() {
     std::cout << "mini-llama > ";
     std::cout.flush();
 }
 
-std::string Terminal::ReadLine() const {
+std::string TerminalReadLine() {
     std::string line;
     if (std::getline(std::cin, line)) {
         return line;
@@ -17,24 +17,24 @@ std::string Terminal::ReadLine() const {
     return "";
 }
 
-void Terminal::PrintAssistantPrefix() const {
+void TerminalPrintAssistantPrefix() {
     std::cout << "assistant  > ";
     std::cout.flush();
 }
 
-void Terminal::PrintTokenText(const std::string& text) const {
+void TerminalPrintTokenText(const std::string& text) {
     std::cout << text;
 }
 
-void Terminal::Flush() const {
+void TerminalFlush() {
     std::cout.flush();
 }
 
-void Terminal::NewLine() const {
+void TerminalNewLine() {
     std::cout << "\n";
 }
 
-void Terminal::PrintHelp() const {
+void TerminalPrintHelp() {
     std::cout << "Commands:\n"
               << "  /help    Show this help message\n"
               << "  /clear   Clear chat history and context\n"
@@ -43,7 +43,7 @@ void Terminal::PrintHelp() const {
               << "  /exit    Exit chat\n";
 }
 
-void Terminal::PrintStats(const ChatSession& session) const {
+void TerminalPrintStats(const ChatSession& session) {
     std::ostringstream output;
     output << "Session stats:\n"
            << "  messages:           " << session.messages.size() << "\n"
@@ -62,7 +62,7 @@ void Terminal::PrintStats(const ChatSession& session) const {
     std::cout << output.str();
 }
 
-void Terminal::PrintParams(const SamplingParams& params) const {
+void TerminalPrintParams(const SamplingParams& params) {
     std::ostringstream output;
     output << "Sampling params:\n"
            << "  temperature: " << params.temperature << "\n"
@@ -71,6 +71,6 @@ void Terminal::PrintParams(const SamplingParams& params) const {
     std::cout << output.str();
 }
 
-void Terminal::PrintMessage(const std::string& msg) const {
+void TerminalPrintMessage(const std::string& msg) {
     std::cout << msg << "\n";
 }

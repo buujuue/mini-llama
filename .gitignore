@@ -1,8 +1,12 @@
 /docs/
 /references/
 /build/
+/models/
+/artifacts/
 /compile_commands.json
+__pycache__/
 .vscode
 .cache
 .agents
 .CONTRIBUTING.md
+/skills/

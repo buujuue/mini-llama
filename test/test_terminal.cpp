@@ -45,7 +45,6 @@ protected:
         std::cout.clear(saved_output_state_);
     }
 
-    Terminal terminal_;
     std::istringstream input_;
     CountingBuffer output_;
 
@@ -59,19 +58,19 @@ private:
 
 // 前七项适配上游 tests/gtest/test_chat.cc 的 Terminal 示例，补充输出断言。
 TEST_F(TerminalTest, PrintUserPrompt) {
-    terminal_.PrintUserPrompt();
+    TerminalPrintUserPrompt();
     EXPECT_EQ(output_.str(), "mini-llama > ");
     EXPECT_EQ(output_.sync_count, 1);
 }
 
 TEST_F(TerminalTest, PrintAssistantPrefix) {
-    terminal_.PrintAssistantPrefix();
+    TerminalPrintAssistantPrefix();
     EXPECT_EQ(output_.str(), "assistant  > ");
     EXPECT_EQ(output_.sync_count, 1);
 }
 
 TEST_F(TerminalTest, PrintHelp) {
-    terminal_.PrintHelp();
+    TerminalPrintHelp();
     EXPECT_EQ(output_.str(),
               "Commands:\n"
               "  /help    Show this help message\n"
@@ -87,7 +86,7 @@ TEST_F(TerminalTest, PrintStats) {
     session.AddMessage(ChatRole::assistant, "hi");
     session.SetTokenHistory({1, 10, 11, 12});
     session.RecordTurn(10, 5, 250.0);
-    terminal_.PrintStats(session);
+    TerminalPrintStats(session);
     EXPECT_EQ(output_.str(),
               "Session stats:\n"
               "  messages:           2\n"
@@ -106,7 +105,7 @@ TEST_F(TerminalTest, PrintParams) {
     params.temperature = 0.7f;
     params.top_k = 40;
     params.seed = 42;
-    terminal_.PrintParams(params);
+    TerminalPrintParams(params);
     EXPECT_EQ(output_.str(),
               "Sampling params:\n"
               "  temperature: 0.7\n"
@@ -115,57 +114,57 @@ TEST_F(TerminalTest, PrintParams) {
 }
 
 TEST_F(TerminalTest, PrintMessage) {
-    terminal_.PrintMessage("test message / 测试消息");
-    terminal_.PrintMessage("");
+    TerminalPrintMessage("test message / 测试消息");
+    TerminalPrintMessage("");
     EXPECT_EQ(output_.str(), "test message / 测试消息\n\n");
 }
 
 TEST_F(TerminalTest, NewLine) {
-    terminal_.NewLine();
+    TerminalNewLine();
     EXPECT_EQ(output_.str(), "\n");
 }
 
 TEST_F(TerminalTest, PrintTokenTextDoesNotAddNewlineOrFlush) {
-    terminal_.PrintTokenText("你");
-    terminal_.PrintTokenText("");
-    terminal_.PrintTokenText("好");
+    TerminalPrintTokenText("你");
+    TerminalPrintTokenText("");
+    TerminalPrintTokenText("好");
     EXPECT_EQ(output_.str(), "你好");
     EXPECT_EQ(output_.sync_count, 0);
 }
 
 TEST_F(TerminalTest, FlushSyncsOutput) {
-    terminal_.PrintTokenText("token");
-    terminal_.Flush();
+    TerminalPrintTokenText("token");
+    TerminalFlush();
     EXPECT_EQ(output_.str(), "token");
     EXPECT_EQ(output_.sync_count, 1);
 }
 
 TEST_F(TerminalTest, ReadLinePreservesWhitespaceAndUtf8) {
     input_.str("  hello world  \n你好\n");
-    EXPECT_EQ(terminal_.ReadLine(), "  hello world  ");
-    EXPECT_EQ(terminal_.ReadLine(), "你好");
-    EXPECT_EQ(terminal_.ReadLine(), "");
+    EXPECT_EQ(TerminalReadLine(), "  hello world  ");
+    EXPECT_EQ(TerminalReadLine(), "你好");
+    EXPECT_EQ(TerminalReadLine(), "");
     EXPECT_TRUE(std::cin.eof());
 }
 
 TEST_F(TerminalTest, ReadLineContinuesAfterBlankLine) {
     input_.str("\nnext\n");
-    EXPECT_EQ(terminal_.ReadLine(), "");
+    EXPECT_EQ(TerminalReadLine(), "");
     EXPECT_FALSE(std::cin.eof());
-    EXPECT_EQ(terminal_.ReadLine(), "next");
+    EXPECT_EQ(TerminalReadLine(), "next");
 }
 
 TEST_F(TerminalTest, ReadLineHandlesFinalLineAndRepeatedEof) {
     input_.str("last line");
-    EXPECT_EQ(terminal_.ReadLine(), "last line");
-    EXPECT_EQ(terminal_.ReadLine(), "");
-    EXPECT_EQ(terminal_.ReadLine(), "");
+    EXPECT_EQ(TerminalReadLine(), "last line");
+    EXPECT_EQ(TerminalReadLine(), "");
+    EXPECT_EQ(TerminalReadLine(), "");
     EXPECT_TRUE(std::cin.eof());
 }
 
 TEST_F(TerminalTest, PrintStatsWithoutTimeShowsUnavailableRate) {
     const ChatSession session;
-    terminal_.PrintStats(session);
+    TerminalPrintStats(session);
     EXPECT_EQ(output_.str(),
               "Session stats:\n"
               "  messages:           0\n"
@@ -180,7 +179,7 @@ TEST_F(TerminalTest, NumericReportsPreserveOutputFormatting) {
     std::cout << std::scientific << std::setprecision(9);
     const auto flags = std::cout.flags();
     const auto precision = std::cout.precision();
-    terminal_.PrintStats(ChatSession{});
+    TerminalPrintStats(ChatSession{});
     EXPECT_EQ(std::cout.flags(), flags);
     EXPECT_EQ(std::cout.precision(), precision);
 
@@ -188,7 +187,7 @@ TEST_F(TerminalTest, NumericReportsPreserveOutputFormatting) {
     params.temperature = 0.7654321f;
     params.top_k = 40;
     params.seed = 42;
-    terminal_.PrintParams(params);
+    TerminalPrintParams(params);
     EXPECT_NE(output_.str().find("  temperature: 0.765432\n"), std::string::npos);
     EXPECT_NE(output_.str().find("  top_k:       40\n"), std::string::npos);
     EXPECT_NE(output_.str().find("  seed:        42\n"), std::string::npos);
